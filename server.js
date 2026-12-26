@@ -1,0 +1,3010 @@
+"use strict";
+
+require("dotenv").config();
+
+const crypto = require("node:crypto");
+const net = require("node:net");
+const path = require("node:path");
+const { promisify } = require("node:util");
+const express = require("express");
+const { rateLimit } = require("express-rate-limit");
+const db = require("./db");
+
+const app = express();
+const ROOT = __dirname;
+const PORT = Number(process.env.PORT || 5173);
+const HOST = process.env.HOST || "0.0.0.0";
+const TRUST_PROXY_HOPS = Number(process.env.TRUST_PROXY_HOPS || 0);
+function normalizePublicBaseUrl(value) {
+  const configuredUrl = typeof value === "string" ? value.trim() : "";
+  if (!configuredUrl) return "";
+  let url;
+  try {
+    url = new URL(configuredUrl);
+  } catch {
+    throw new Error("PUBLIC_BASE_URL must be a valid HTTP or HTTPS origin.");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+      url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("PUBLIC_BASE_URL must be a valid HTTP or HTTPS origin without a path.");
+  }
+  return url.origin;
+}
+const PUBLIC_BASE_URL = normalizePublicBaseUrl(process.env.PUBLIC_BASE_URL);
+const TMDB_ACCESS_TOKEN = process.env.TMDB_ACCESS_TOKEN;
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "kellacsati@gmail.com").trim().toLowerCase();
+const TMDB_API_BASE = "https://api.themoviedb.org/3";
+const SESSION_COOKIE = "moviex.sid";
+const USER_SESSION_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+const ADMIN_SESSION_MAX_AGE = 365 * 24 * 60 * 60 * 1000;
+const DEVICE_SESSION_MAX_AGE = 365 * 24 * 60 * 60 * 1000;
+const scrypt = promisify(crypto.scrypt);
+const artworkCache = new Map();
+const STATIC_FILES = new Map([
+  ["/", "index.html"],
+  ["/index.html", "index.html"],
+  ["/tv", "index.html"],
+  ["/app.js", "app.js"],
+  ["/styles.css", "styles.css"],
+  ["/manifest.webmanifest", "manifest.webmanifest"],
+  ["/service-worker.js", "service-worker.js"],
+  ["/icon.svg", "icon.svg"]
+]);
+const GENRES = {
+  12: "Kaland",
+  14: "Fantasy",
+  16: "Animáció",
+  18: "Dráma",
+  27: "Horror",
+  28: "Akció",
+  35: "Vígjáték",
+  36: "Történelmi",
+  37: "Western",
+  53: "Thriller",
+  80: "Bűnügyi",
+  99: "Dokumentum",
+  878: "Sci-fi",
+  9648: "Rejtély",
+  10402: "Zene",
+  10749: "Romantikus",
+  10751: "Családi",
+  10752: "Háborús",
+  10759: "Kaland",
+  10762: "Gyerek",
+  10763: "Hírek",
+  10764: "Valóságshow",
+  10765: "Sci-fi",
+  10766: "Szappanopera",
+  10767: "Talkshow",
+  10768: "Háború és politika",
+  10770: "TV-film"
+};
+const authRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { code: "rate_limited", message: "Túl sok próbálkozás. Várj 15 percet, majd próbáld újra." }
+});
+const pairingCreateRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { code: "pairing_rate_limited", message: "Túl sok TV-kapcsolási kódot kértél. Próbáld újra később." }
+});
+const videaImportRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { code: "videa_import_rate_limited", message: "Túl sok Videa-importot indítottál. Próbáld újra később." }
+});
+const pairingPollRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { code: "pairing_poll_rate_limited", message: "A TV-kapcsolat ellenőrzése túl gyakori. Próbáld újra később." }
+});
+const pairingClaimRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { code: "pairing_claim_rate_limited", message: "Túl sok párosítási próbálkozás. Próbáld újra később." }
+});
+const PLAYBACK_LIMIT = 3;
+const PLAYBACK_LEASE_MS = 120 * 1000;
+
+app.disable("x-powered-by");
+if (!Number.isInteger(TRUST_PROXY_HOPS) || TRUST_PROXY_HOPS < 0) {
+  throw new Error("TRUST_PROXY_HOPS must be a non-negative integer.");
+}
+app.set("trust proxy", TRUST_PROXY_HOPS);
+app.use(express.json({ limit: "100kb" }));
+app.use((request, response, next) => {
+  response.set("X-Content-Type-Options", "nosniff");
+  if (request.path.startsWith("/api/")) response.set("Cache-Control", "no-store");
+  next();
+});
+app.use((request, response, next) => {
+  if (!request.path.startsWith("/api/")) return next();
+  const requestId = crypto.randomUUID();
+  const startedAt = process.hrtime.bigint();
+  response.locals.requestId = requestId;
+  response.set("X-Request-Id", requestId);
+  response.once("finish", () => {
+    const durationMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+    const status = response.statusCode;
+    if (status >= 400 || request.method !== "GET" || durationMs >= 1000) {
+      logServerEvent(status >= 500 ? "error" : status >= 400 ? "warn" : "info", "api_request", {
+        requestId,
+        method: request.method,
+        path: request.path,
+        status,
+        durationMs: Math.round(durationMs)
+      });
+    }
+  });
+  next();
+});
+
+function publicUser(user) {
+  return {
+    id: user.id,
+    email: user.email,
+    role: user.role,
+    createdAt: user.created_at
+  };
+}
+
+function logServerEvent(level, event, details = {}) {
+  console[level](JSON.stringify({
+    timestamp: new Date().toISOString(),
+    level,
+    event,
+    ...details
+  }));
+}
+
+function safeLogErrorMessage(error) {
+  let message = typeof error?.message === "string" ? error.message : "Ismeretlen hiba.";
+  const secrets = [
+    TMDB_ACCESS_TOKEN,
+    process.env.ADMIN_PASSWORD,
+    process.env.ADMIN_PASSWORD_RESET_TOKEN,
+    process.env.MYSQL_PASSWORD
+  ].filter(Boolean);
+  for (const secret of secrets) message = message.split(secret).join("[redacted]");
+  return message.slice(0, 500);
+}
+
+function normalizeTitle(item, fallbackType) {
+  const mediaType = item.media_type || fallbackType;
+  const tmdbId = Number(item.id);
+  const title = item.title || item.name;
+  const originalTitle = typeof (item.original_title || item.original_name) === "string"
+    ? item.original_title || item.original_name : "";
+  if (!["movie", "tv"].includes(mediaType) || !Number.isInteger(tmdbId) || !title || item.adult === true) return null;
+
+  const date = item.release_date || item.first_air_date || "";
+  const rating = Number(item.vote_average);
+  return {
+    key: `${mediaType}:${tmdbId}`,
+    tmdbId,
+    mediaType,
+    type: mediaType === "movie" ? "Film" : "Sorozat",
+    title,
+    originalTitle,
+    year: /^\d{4}/.test(date) ? date.slice(0, 4) : "",
+    genres: (item.genre_ids || []).map((id) => GENRES[id]).filter(Boolean),
+    rating: Number.isFinite(rating) && rating > 0 ? rating.toFixed(1).replace(".", ",") : "—",
+    description: item.overview || "",
+    posterPath: item.poster_path || "",
+    backdropPath: item.backdrop_path || ""
+  };
+}
+
+function normalizeResults(results, fallbackType) {
+  return (results || []).map((item) => normalizeTitle(item, fallbackType)).filter(Boolean);
+}
+
+function normalizeCatalogRecord(record, mediaType, tmdbId) {
+  const validImage = (value) => {
+    if (typeof value !== "string") return "";
+    if (/^\/[\w./-]{1,250}$/.test(value)) return value;
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password && value.length <= 2048
+        ? url.href : "";
+    } catch {
+      return "";
+    }
+  };
+  const seasons = mediaType === "tv" && Array.isArray(record.seasons)
+    ? record.seasons.slice(0, 100).map((season) => {
+      const seasonNumber = Number(season.seasonNumber);
+      if (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0 || seasonNumber > 1000) return null;
+      const episodes = Array.isArray(season.episodes)
+        ? season.episodes.slice(0, 2000).map((episode) => {
+          const episodeNumber = Number(episode.episodeNumber);
+          if (!Number.isSafeInteger(episodeNumber) || episodeNumber < 1 || episodeNumber > 10000) return null;
+          return {
+            episodeNumber,
+            name: typeof episode.name === "string" ? episode.name.trim().slice(0, 200) : "",
+            overview: typeof episode.overview === "string" ? episode.overview.slice(0, 1000) : "",
+            airDate: typeof episode.airDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(episode.airDate)
+              ? episode.airDate : "",
+            runtime: Number.isSafeInteger(Number(episode.runtime)) && Number(episode.runtime) > 0
+              ? Number(episode.runtime) : 0
+          };
+        }).filter(Boolean)
+        : [];
+      return {
+        name: typeof season.name === "string" ? season.name.trim().slice(0, 200) : "",
+        seasonNumber,
+        episodeCount: episodes.length || Math.max(0, Math.min(10000, Number(season.episodeCount) || 0)),
+        airDate: typeof season.airDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(season.airDate)
+          ? season.airDate : "",
+        posterPath: validImage(season.posterPath),
+        episodes
+      };
+    }).filter(Boolean)
+    : [];
+  return {
+    key: `${mediaType}:${tmdbId}`,
+    tmdbId,
+    mediaType,
+    type: mediaType === "movie" ? "Film" : "Sorozat",
+    isCustom: record.isCustom === true,
+    title: record.title.trim(),
+    year: typeof record.year === "string" && /^\d{4}$/.test(record.year) ? record.year : "",
+    genres: Array.isArray(record.genres)
+      ? record.genres.filter((item) => typeof item === "string").slice(0, 12).map((item) => item.slice(0, 60))
+      : [],
+    rating: typeof record.rating === "string" && record.rating.length <= 8 ? record.rating : "—",
+    description: typeof record.description === "string" ? record.description.slice(0, 3000) : "",
+    posterPath: validImage(record.posterPath),
+    backdropPath: validImage(record.backdropPath),
+    seasons
+  };
+}
+
+function mergeCatalogRecordSeasons(primarySeasons, fallbackSeasons) {
+  const seasons = new Map();
+  for (const season of [...(primarySeasons || []), ...(fallbackSeasons || [])]) {
+    if (!season || !Number.isSafeInteger(Number(season.seasonNumber))) continue;
+    const seasonNumber = Number(season.seasonNumber);
+    const merged = seasons.get(seasonNumber) || {
+      name: "",
+      seasonNumber,
+      episodeCount: 0,
+      airDate: "",
+      posterPath: "",
+      episodes: new Map()
+    };
+    merged.name = merged.name || season.name || "";
+    merged.episodeCount = Math.max(merged.episodeCount, Number(season.episodeCount) || 0);
+    merged.airDate = merged.airDate || season.airDate || "";
+    merged.posterPath = merged.posterPath || season.posterPath || "";
+    for (const episode of season.episodes || []) {
+      const episodeNumber = Number(episode.episodeNumber);
+      if (!Number.isSafeInteger(episodeNumber)) continue;
+      const kept = merged.episodes.get(episodeNumber);
+      merged.episodes.set(episodeNumber, {
+        episodeNumber,
+        name: kept?.name || episode.name || "",
+        overview: kept?.overview || episode.overview || "",
+        airDate: kept?.airDate || episode.airDate || "",
+        runtime: Number(kept?.runtime) || Number(episode.runtime) || 0
+      });
+    }
+    merged.episodeCount = Math.max(merged.episodeCount, merged.episodes.size);
+    seasons.set(seasonNumber, merged);
+  }
+  return [...seasons.values()]
+    .map((season) => ({
+      ...season,
+      episodes: [...season.episodes.values()].sort((left, right) =>
+        left.episodeNumber - right.episodeNumber)
+    }))
+    .sort((left, right) => left.seasonNumber - right.seasonNumber);
+}
+
+function mergeCatalogRecords(primary, fallback, mediaType, tmdbId) {
+  const seasons = mediaType === "tv"
+    ? mergeCatalogRecordSeasons(primary.seasons, fallback.seasons)
+    : [];
+  const merged = normalizeCatalogRecord({
+    ...primary,
+    title: primary.title || fallback.title,
+    year: primary.year || fallback.year,
+    genres: [...new Set([...(primary.genres || []), ...(fallback.genres || [])])],
+    rating: primary.rating && primary.rating !== "—" ? primary.rating : fallback.rating,
+    description: primary.description || fallback.description,
+    posterPath: primary.posterPath || fallback.posterPath,
+    backdropPath: primary.backdropPath || fallback.backdropPath,
+    seasons
+  }, mediaType, tmdbId);
+  return merged;
+}
+
+function mergedFavoriteStatus(primaryRecord, fallbackRecord) {
+  const priority = { "want-to-watch": 0, watching: 1, watched: 2 };
+  const primary = primaryRecord.listStatus || "want-to-watch";
+  const fallback = fallbackRecord.listStatus || "want-to-watch";
+  return (priority[fallback] || 0) > (priority[primary] || 0) ? fallback : primary;
+}
+
+function timestampIsLater(left, right) {
+  const leftTime = Date.parse(left);
+  const rightTime = Date.parse(right);
+  if (Number.isFinite(leftTime) && Number.isFinite(rightTime) && leftTime !== rightTime) {
+    return leftTime > rightTime;
+  }
+  return String(left || "") > String(right || "");
+}
+
+function laterTimestamp(left, right) {
+  return timestampIsLater(right, left) ? right : left;
+}
+
+async function requestTmdb(endpoint, parameters = {}) {
+  if (!TMDB_ACCESS_TOKEN) {
+    const error = new Error("Állítsd be a TMDB_ACCESS_TOKEN értékét az .env fájlban.");
+    error.status = 503;
+    error.code = "missing_tmdb_token";
+    throw error;
+  }
+
+  const url = new URL(`${TMDB_API_BASE}/${endpoint}`);
+  for (const [key, value] of Object.entries({ language: "hu-HU", ...parameters })) {
+    url.searchParams.set(key, String(value));
+  }
+
+  let response;
+  try {
+    response = await fetch(url, {
+      headers: { Authorization: `Bearer ${TMDB_ACCESS_TOKEN}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(12000)
+    });
+  } catch {
+    const error = new Error("A TMDB API nem érhető el. Ellenőrizd az internetkapcsolatot, majd próbáld újra.");
+    error.status = 502;
+    error.code = "tmdb_unavailable";
+    throw error;
+  }
+
+  if (!response.ok) {
+    const error = response.status === 401 || response.status === 403
+      ? new Error("A TMDB elutasította az API tokent. Ellenőrizd a TMDB_ACCESS_TOKEN értékét.")
+      : response.status === 429
+        ? new Error("A TMDB kéréskorlátja elérve. Próbáld újra néhány perc múlva.")
+        : new Error(`A TMDB API hibát jelzett (${response.status}). Próbáld újra később.`);
+    error.status = 502;
+    error.code = response.status === 401 || response.status === 403 ? "invalid_tmdb_token" : "tmdb_error";
+    throw error;
+  }
+
+  return response.json();
+}
+
+async function requestArtwork(mediaType, tmdbId) {
+  const cacheKey = `${mediaType}:${tmdbId}`;
+  if (artworkCache.has(cacheKey)) return artworkCache.get(cacheKey);
+
+  const request = requestTmdb(`${mediaType}/${tmdbId}/images`, { include_image_language: "hu,en,null" })
+    .then((data) => {
+      const byLanguage = (images) => [...(images || [])].sort((left, right) => {
+        const rank = (language) => language === "hu" ? 0 : language === "en" ? 1 : language === null ? 2 : 3;
+        return rank(left.iso_639_1) - rank(right.iso_639_1);
+      });
+      return {
+        posterPath: byLanguage(data.posters)[0]?.file_path || "",
+        backdropPath: byLanguage(data.backdrops)[0]?.file_path || ""
+      };
+    })
+    .catch((error) => {
+      artworkCache.delete(cacheKey);
+      throw error;
+    });
+
+  if (artworkCache.size >= 500) artworkCache.delete(artworkCache.keys().next().value);
+  artworkCache.set(cacheKey, request);
+  return request;
+}
+
+function hashSessionToken(token) {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+function readSessionToken(request) {
+  const cookies = request.headers.cookie || "";
+  for (const part of cookies.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0 || part.slice(0, separator).trim() !== SESSION_COOKIE) continue;
+    return part.slice(separator + 1).trim();
+  }
+  return "";
+}
+
+function cookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/"
+  };
+}
+
+function sessionMaxAge(user) {
+  return user.role === "admin" ? ADMIN_SESSION_MAX_AGE : USER_SESSION_MAX_AGE;
+}
+
+async function createSession(user, response) {
+  const token = crypto.randomBytes(32).toString("base64url");
+  const maxAge = sessionMaxAge(user);
+  const expiresAt = Date.now() + maxAge;
+  await db.run("DELETE FROM sessions WHERE expires_at <= ?", [Date.now()]);
+  await db.run(
+    "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+    [hashSessionToken(token), user.id, expiresAt, new Date().toISOString()]
+  );
+  response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+}
+
+app.use(async (request, response, next) => {
+  const token = readSessionToken(request);
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return next();
+
+  const tokenHash = hashSessionToken(token);
+  try {
+    const session = await db.get(`
+    SELECT users.id, users.email, users.role, users.created_at, sessions.expires_at
+    FROM sessions
+    JOIN users ON users.id = sessions.user_id
+    WHERE sessions.token_hash = ?
+    `, [tokenHash]);
+    if (!session) return next();
+    if (Number(session.expires_at) <= Date.now()) {
+      await db.run("DELETE FROM sessions WHERE token_hash = ?", [tokenHash]);
+      return next();
+    }
+
+    request.user = publicUser(session);
+    request.sessionTokenHash = tokenHash;
+    const remaining = Number(session.expires_at) - Date.now();
+    const isPairedDeviceRequest = request.path === "/api/devices/current" ||
+      /^\/api\/devices\/[a-f0-9]{64}\/poll$/.test(request.path);
+    const isPairedDevice = isPairedDeviceRequest && await db.get(
+      "SELECT device_id FROM paired_devices WHERE user_id = ? AND session_token_hash = ?",
+      [session.id, tokenHash]
+    );
+    if (isPairedDevice && remaining < DEVICE_SESSION_MAX_AGE - 30 * 24 * 60 * 60 * 1000) {
+      const maxAge = DEVICE_SESSION_MAX_AGE;
+      const expiresAt = Date.now() + maxAge;
+      await db.run("UPDATE sessions SET expires_at = ? WHERE token_hash = ?", [expiresAt, tokenHash]);
+      response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+    } else if (session.role === "admin" && remaining < ADMIN_SESSION_MAX_AGE - 30 * 24 * 60 * 60 * 1000) {
+      const maxAge = sessionMaxAge(session);
+      const expiresAt = Date.now() + maxAge;
+      await db.run("UPDATE sessions SET expires_at = ? WHERE token_hash = ?", [expiresAt, tokenHash]);
+      response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+    }
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+});
+
+function requireAuth(request, response, next) {
+  if (!request.user) {
+    return response.status(401).json({ code: "unauthorized", message: "Jelentkezz be a folytatáshoz." });
+  }
+  next();
+}
+
+function requireAdmin(request, response, next) {
+  if (!request.user) {
+    return response.status(401).json({ code: "unauthorized", message: "Jelentkezz be a folytatáshoz." });
+  }
+  if (request.user.role !== "admin") {
+    return response.status(403).json({ code: "forbidden", message: "Ehhez az oldalhoz admin jogosultság szükséges." });
+  }
+  next();
+}
+
+function validEmail(value) {
+  return typeof value === "string" && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+function parseVideoSource(value) {
+  if (typeof value !== "string" || value.length > 2048) return null;
+
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.username || url.password) return null;
+
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const youtubeHosts = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com"]);
+  if (youtubeHosts.has(host)) {
+    let videoId = "";
+    if (host === "youtu.be") videoId = url.pathname.split("/").filter(Boolean)[0] || "";
+    else if (url.pathname === "/watch") videoId = url.searchParams.get("v") || "";
+    else videoId = url.pathname.match(/^\/(?:embed|shorts|live)\/([^/]+)/)?.[1] || "";
+    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
+    return { playerType: "youtube", url: `https://www.youtube-nocookie.com/embed/${videoId}` };
+  }
+
+  if (!host.includes(".") || host === "localhost" || host.endsWith(".localhost") ||
+      host.endsWith(".local") || host.endsWith(".internal") || net.isIP(host.replace(/^\[|\]$/g, ""))) {
+    return null;
+  }
+  url.hash = "";
+  const playerType = [".mp4", ".webm"].includes(path.extname(url.pathname).toLowerCase())
+    ? "video"
+    : "iframe";
+  return { playerType, url: url.toString() };
+}
+
+const VIDEA_ORIGIN = "https://videa.hu";
+const VIDEA_CHANNEL_MAX_PAGES = 20;
+const VIDEA_CHANNEL_MAX_VIDEOS = 500;
+
+function normalizeVideaChannelUrl(value) {
+  if (typeof value !== "string" || value.length > 2048) return null;
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || !["videa.hu", "www.videa.hu"].includes(url.hostname.toLowerCase()) ||
+      url.username || url.password || !/^\/tagok\/[A-Za-z0-9-]+$/.test(url.pathname)) {
+    return null;
+  }
+  return `${VIDEA_ORIGIN}${url.pathname}`;
+}
+
+function decodeHtmlEntities(value) {
+  const namedEntities = {
+    amp: "&",
+    apos: "'",
+    nbsp: " ",
+    quot: "\"",
+    lt: "<",
+    gt: ">",
+    aacute: "á",
+    eacute: "é",
+    iacute: "í",
+    oacute: "ó",
+    ouml: "ö",
+    uacute: "ú",
+    uuml: "ü",
+    udblac: "ű",
+    odblac: "ő",
+    Aacute: "Á",
+    Eacute: "É",
+    Iacute: "Í",
+    Oacute: "Ó",
+    Ouml: "Ö",
+    Uacute: "Ú",
+    Uuml: "Ü",
+    Udblac: "Ű",
+    Odblac: "Ő"
+  };
+  return value.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity, code) => {
+    if (code[0] === "#") {
+      const number = code[1].toLowerCase() === "x"
+        ? Number.parseInt(code.slice(2), 16)
+        : Number.parseInt(code.slice(1), 10);
+      try {
+        return Number.isSafeInteger(number) ? String.fromCodePoint(number) : entity;
+      } catch {
+        return entity;
+      }
+    }
+    return namedEntities[code] || entity;
+  });
+}
+
+function extractVideaChannelPage(html, channelUrl, currentPage) {
+  const videosByUrl = new Map();
+  const channelId = new URL(channelUrl).pathname.match(/-(\d+)$/)?.[1] || "";
+  const channelNameMatch = html.match(
+    /<h1\b[^>]*\bclass\s*=\s*(["'])[^"']*\buploader-name\b[^"']*\1[^>]*>([\s\S]*?)<\/h1>/i
+  );
+  const channelName = channelNameMatch
+    ? decodeHtmlEntities(channelNameMatch[2].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).trim()
+    : "";
+  const anchorPattern = /<a\b[^>]*\bhref\s*=\s*(["'])(https?:\/\/(?:www\.)?videa\.hu\/videok\/[^"']+)\1[^>]*>([\s\S]*?)<\/a>/gi;
+  for (const match of html.matchAll(anchorPattern)) {
+    let url;
+    try {
+      url = new URL(decodeHtmlEntities(match[2]));
+    } catch {
+      continue;
+    }
+    if (!["videa.hu", "www.videa.hu"].includes(url.hostname.toLowerCase()) ||
+        !url.pathname.startsWith("/videok/")) continue;
+    url.hash = "";
+    url.search = "";
+    const title = decodeHtmlEntities(match[3].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).trim();
+    const videoId = url.pathname.match(/-([A-Za-z0-9]{16})$/)?.[1] || "";
+    const itemMarker = videoId ? `data-item-id="${videoId}"` : "";
+    const itemMarkerIndex = itemMarker ? html.lastIndexOf(itemMarker, match.index) : -1;
+    const nextItemIndex = itemMarkerIndex >= 0
+      ? html.indexOf("data-item-id=", itemMarkerIndex + itemMarker.length)
+      : -1;
+    const cardHtml = itemMarkerIndex >= 0
+      ? html.slice(itemMarkerIndex, nextItemIndex >= 0 ? nextItemIndex : html.length)
+      : "";
+    const playerId = channelId
+      ? (cardHtml.match(/\b\d{1,4}\.\d{1,12}\.\d{1,12}\b/g) || [])
+        .find((candidate) => candidate.endsWith(`.${channelId}`))
+      : null;
+    const playerUrl = playerId
+      ? `${VIDEA_ORIGIN}/player?f=${playerId}.0&enableJsApi=1&videoFinishedEvent=1&versionChangeCompleteEvent=1&enableExtensions=1&lang=hu&s=%7B%22loc%22%3A1%7D`
+      : "";
+    const existing = videosByUrl.get(url.href);
+    if (title && (!existing || !existing.title)) {
+      videosByUrl.set(url.href, { url: url.href, title, playerUrl });
+    }
+  }
+
+  let nextPage = null;
+  const linkTags = html.match(/<link\b[^>]*>/gi) || [];
+  for (const tag of linkTags) {
+    if (!/\brel\s*=\s*(["'])next\1/i.test(tag)) continue;
+    const href = tag.match(/\bhref\s*=\s*(["'])(.*?)\1/i)?.[2];
+    if (!href) continue;
+    try {
+      const url = new URL(decodeHtmlEntities(href), channelUrl);
+      const page = Number(url.searchParams.get("page"));
+      if (url.origin === VIDEA_ORIGIN && url.pathname === new URL(channelUrl).pathname &&
+          Number.isSafeInteger(page) && page > currentPage) {
+        nextPage = page;
+        break;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return { videos: [...videosByUrl.values()], nextPage, channelName };
+}
+
+async function readVideaResponse(response, maxBytes = 2 * 1024 * 1024) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new Error("A Videa csatornaoldala túl nagy az importhoz.");
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks, size).toString("utf8");
+}
+
+async function fetchVideaChannelPage(channelUrl, page) {
+  const url = new URL(channelUrl);
+  if (page > 1) url.searchParams.set("page", String(page));
+  let currentUrl = url;
+  for (let redirects = 0; redirects <= 2; redirects++) {
+    let response;
+    try {
+      response = await fetch(currentUrl, {
+        headers: { Accept: "text/html", "User-Agent": "MovieX channel importer" },
+        signal: AbortSignal.timeout(8000),
+        redirect: "manual"
+      });
+    } catch {
+      const error = new Error("A Videa csatornaoldala nem érhető el. Próbáld újra később.");
+      error.code = "videa_upstream";
+      throw error;
+    }
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      if (!location || redirects === 2) {
+        const error = new Error("A Videa csatornaoldala túl sok átirányítást küldött.");
+        error.code = "videa_upstream";
+        throw error;
+      }
+      const redirectUrl = new URL(location, currentUrl);
+      if (redirectUrl.origin !== VIDEA_ORIGIN || redirectUrl.pathname !== url.pathname) {
+        const error = new Error("A Videa átirányítása nem biztonságos.");
+        error.code = "videa_upstream";
+        throw error;
+      }
+      currentUrl = redirectUrl;
+      continue;
+    }
+    if (response.status === 404 && page > 1) return null;
+    if (!response.ok) {
+      const error = new Error(`A Videa a csatornaoldal lekérésekor ${response.status} hibát adott.`);
+      error.code = "videa_upstream";
+      throw error;
+    }
+    try {
+      return await readVideaResponse(response);
+    } catch (readError) {
+      if (readError.code === "videa_upstream") throw readError;
+      const error = new Error(readError.message);
+      error.code = "videa_upstream";
+      throw error;
+    }
+  }
+  return null;
+}
+
+function namesDifferByAtMostOneCharacter(left, right) {
+  if (Math.abs(left.length - right.length) > 1) return false;
+  let leftIndex = 0;
+  let rightIndex = 0;
+  let differences = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    if (left[leftIndex] === right[rightIndex]) {
+      leftIndex++;
+      rightIndex++;
+      continue;
+    }
+    if (++differences > 1) return false;
+    if (left.length > right.length) leftIndex++;
+    else if (right.length > left.length) rightIndex++;
+    else {
+      leftIndex++;
+      rightIndex++;
+    }
+  }
+  return differences + Number(leftIndex < left.length || rightIndex < right.length) <= 1;
+}
+
+function stripVideaChannelPrefix(title, channelName) {
+  const prefix = title.match(/^(.{2,30}?)video/i);
+  if (!prefix || !channelName) return title;
+  const normalizedPrefix = normalizedCatalogTitle(prefix[1]);
+  const normalizedChannel = normalizedCatalogTitle(channelName);
+  if (!normalizedPrefix || !normalizedChannel ||
+      !namesDifferByAtMostOneCharacter(normalizedPrefix, normalizedChannel)) return title;
+  return title.slice(prefix[0].length).replace(/^[\s.,:;_-]+/, "").trim();
+}
+
+function parseSeasonNumber(value) {
+  if (!value) return 1;
+  if (/^\d+$/.test(value)) return Number(value);
+  const roman = value.toUpperCase();
+  if (!/^(?=.)M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/.test(roman)) {
+    return NaN;
+  }
+  const values = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
+  let total = 0;
+  for (let index = 0; index < roman.length; index++) {
+    const current = values[roman[index]];
+    const next = values[roman[index + 1]] || 0;
+    total += current < next ? -current : current;
+  }
+  return total;
+}
+
+function parseVideaTitle(title, channelName = "") {
+  title = title.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
+  title = stripVideaChannelPrefix(title, channelName);
+  const labeledEpisode = title.match(
+    /^(.*?)\s*(?:[-–—:]\s*)?(?:(\d{1,3}|[ivxlcdm]+)\s*\.?\s*(?:évad|evad|season)\s*)?(\d{1,4})\s*\.?\s*(?:rész|resz|epizód|epizod|episode)\b\s*$/i
+  );
+  const numberedSeasonEpisode = title.match(
+    /^(.*?)\s*(?:[-–—:]\s*)?(\d{1,3}|[ivxlcdm]+)\s*\.?\s*(?:évad|evad|season)\s*(\d{1,4})\s*\.?\s*$/i
+  );
+  const seasonEpisode = labeledEpisode || numberedSeasonEpisode;
+  const sxe = title.match(/^(.*?)\s*(?:[-–—:]\s*)?S(\d{1,3})\s*E(\d{1,4})\b/i);
+  const xEpisode = title.match(/^(.*?)\s*(?:[-–—:]\s*)?(\d{1,3})x(\d{1,4})\b/i);
+  const match = seasonEpisode || sxe || xEpisode;
+  const titleName = (match ? match[1] : title).replace(/[\s.,:;_-]+$/u, "").trim();
+  if (!titleName || titleName.length > 300) return null;
+  if (!match) return { mediaType: "movie", title: titleName };
+  const seasonNumber = seasonEpisode
+    ? parseSeasonNumber(labeledEpisode ? labeledEpisode[2] || "" : numberedSeasonEpisode[2])
+    : Number(match[2]);
+  const episodeNumber = seasonEpisode
+    ? Number(labeledEpisode ? labeledEpisode[3] : numberedSeasonEpisode[3])
+    : Number(match[3]);
+  if (!Number.isSafeInteger(seasonNumber) || seasonNumber > 1000 ||
+      !Number.isSafeInteger(episodeNumber) || episodeNumber < 1 || episodeNumber > 10000) return null;
+  return {
+    mediaType: "tv",
+    title: titleName,
+    seasonNumber,
+    episodeNumber,
+    episodeTitle: `${episodeNumber}. rész`
+  };
+}
+
+function parseCatalogSeriesEpisodeTitle(title) {
+  const normalized = String(title || "").replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/_+/g, " ").replace(/\s+/g, " ").trim();
+  const parts = normalized.match(/^(.{2,100}?)\s+[\/|]\s+(.{2,250})$/u);
+  if (!parts) return null;
+  const seriesTitle = parts[1].trim();
+  let episodeTitle = parts[2].trim();
+  let seasonNumber = null;
+  let episodeNumber = null;
+  let hasExplicitCoordinates = false;
+  const labeled = episodeTitle.match(
+    /^(?:(\d{1,3}|[ivxlcdm]+)\s*\.?\s*(?:évad|evad|season)\s*)?(\d{1,4})\s*\.?\s*(?:rész|resz|epizód|epizod|episode)\s*[:–—-]?\s*(.*)$/iu
+  );
+  const standard = episodeTitle.match(/^S(\d{1,3})\s*E(\d{1,4})\s*[:–—-]?\s*(.*)$/iu);
+  const compact = episodeTitle.match(/^(\d{1,3})x(\d{1,4})\s*[:–—-]?\s*(.*)$/iu);
+  const chapter = episodeTitle.match(
+    /^(\d{1,4})\s*\.?\s*(?:fejezet|chapter)\s*[:–—-]?\s*(.*)$/iu
+  );
+  if (labeled || standard || compact) {
+    const match = labeled || standard || compact;
+    seasonNumber = labeled
+      ? parseSeasonNumber(labeled[1] || "")
+      : Number(standard ? standard[1] : compact[1]);
+    episodeNumber = Number(labeled
+      ? labeled[2] : standard ? standard[2] : compact[2]);
+    episodeTitle = match[3].trim();
+    hasExplicitCoordinates = true;
+  } else if (chapter) {
+    seasonNumber = 1;
+    episodeNumber = Number(chapter[1]);
+    episodeTitle = chapter[2].trim();
+    hasExplicitCoordinates = true;
+  }
+  if (!seriesTitle || !episodeTitle || episodeTitle.length > 250 ||
+      (hasExplicitCoordinates &&
+        (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0 || seasonNumber > 1000 ||
+         !Number.isSafeInteger(episodeNumber) || episodeNumber < 1 || episodeNumber > 10000))) {
+    return null;
+  }
+  return { seriesTitle, episodeTitle, seasonNumber, episodeNumber, hasExplicitCoordinates };
+}
+
+function normalizedCatalogTitle(value) {
+  return String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("hu-HU").replace(/[^a-z0-9]/g, "");
+}
+
+function isCatalogSeriesTitlePrefix(sourceTitle, targetTitle) {
+  const normalizeWords = (value) => value.normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("hu")
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim()
+    .replace(/^(?:a|az|the|an)\s+/u, "");
+  const source = normalizeWords(sourceTitle);
+  const target = normalizeWords(targetTitle);
+  if (source && source === target) return true;
+  return target.split(" ").length >= 2 && source.startsWith(`${target} `);
+}
+
+function mergeCatalogSeasons(existingSeasons, importedEpisodes) {
+  const seasons = new Map();
+  for (const season of existingSeasons || []) {
+    seasons.set(Number(season.seasonNumber), {
+      ...season,
+      episodes: new Map((season.episodes || []).map((episode) => [
+        Number(episode.episodeNumber), { ...episode }
+      ]))
+    });
+  }
+  for (const episode of importedEpisodes) {
+    if (!seasons.has(episode.seasonNumber)) {
+      seasons.set(episode.seasonNumber, {
+        name: episode.seasonNumber === 0 ? "Különkiadások" : `${episode.seasonNumber}. évad`,
+        seasonNumber: episode.seasonNumber,
+        episodeCount: 0,
+        airDate: "",
+        posterPath: "",
+        episodes: new Map()
+      });
+    }
+    const season = seasons.get(episode.seasonNumber);
+    if (!season.episodes.has(episode.episodeNumber)) {
+      season.episodes.set(episode.episodeNumber, {
+        episodeNumber: episode.episodeNumber,
+        name: episode.episodeTitle
+      });
+    }
+    season.episodeCount = Math.max(Number(season.episodeCount) || 0, season.episodes.size);
+  }
+  return [...seasons.values()]
+    .sort((left, right) => left.seasonNumber - right.seasonNumber)
+    .map((season) => ({
+      ...season,
+      episodes: [...season.episodes.values()].sort((left, right) => left.episodeNumber - right.episodeNumber)
+    }));
+}
+
+async function saveVideaCatalogTitle(group, matchingRows, adminId) {
+  if (matchingRows.length > 1) {
+    const error = new Error(`A(z) „${group.title}” cím több adatlaphoz is illeszkedik; előbb rendezd az admin katalógusban.`);
+    error.code = "ambiguous_videa_title";
+    throw error;
+  }
+  const importedEpisodes = group.videos
+    .filter((video) => video.seasonNumber !== undefined)
+    .map((video) => video);
+  if (matchingRows.length === 1) {
+    const row = matchingRows[0];
+    const record = JSON.parse(row.record_json);
+    if (group.mediaType === "tv") {
+      record.seasons = mergeCatalogSeasons(record.seasons, importedEpisodes);
+      const normalized = normalizeCatalogRecord(record, group.mediaType, Number(row.tmdb_id));
+      await db.run(
+        "UPDATE catalog_titles SET record_json = ? WHERE media_type = ? AND tmdb_id = ?",
+        [JSON.stringify(normalized), group.mediaType, Number(row.tmdb_id)]
+      );
+      return normalized;
+    }
+    return record;
+  }
+
+  const record = normalizeCatalogRecord({
+    title: group.title,
+    isCustom: true,
+    genres: [],
+    rating: "—",
+    seasons: group.mediaType === "tv" ? mergeCatalogSeasons([], importedEpisodes) : []
+  }, group.mediaType, 8_000_000_000_000_000 + crypto.randomBytes(6).readUIntBE(0, 6));
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const tmdbId = attempt === 0
+      ? record.tmdbId
+      : 8_000_000_000_000_000 + crypto.randomBytes(6).readUIntBE(0, 6);
+    if (attempt > 0) {
+      record.tmdbId = tmdbId;
+      record.key = `${group.mediaType}:${tmdbId}`;
+    }
+    try {
+      await db.run(`
+        INSERT INTO catalog_titles (media_type, tmdb_id, title, record_json, added_at, added_by)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `, [group.mediaType, tmdbId, record.title, JSON.stringify(record), new Date().toISOString(), adminId]);
+      return record;
+    } catch (error) {
+      if (error.code !== "SQLITE_CONSTRAINT_PRIMARYKEY" &&
+          error.code !== "SQLITE_CONSTRAINT_UNIQUE" &&
+          error.code !== "ER_DUP_ENTRY") throw error;
+    }
+  }
+  const error = new Error(`A(z) „${group.title}” saját adatlapját nem sikerült létrehozni.`);
+  error.code = "custom_catalog_id_unavailable";
+  throw error;
+}
+
+async function importVideaChannel(channelUrl, adminId, startPage, requestId) {
+  const videos = new Map();
+  let page = startPage;
+  let pagesRead = 0;
+  let hasNextPage = true;
+  let truncated = false;
+  let channelName = "";
+  while (hasNextPage && pagesRead < VIDEA_CHANNEL_MAX_PAGES && videos.size < VIDEA_CHANNEL_MAX_VIDEOS) {
+    const currentPage = page;
+    const html = await fetchVideaChannelPage(channelUrl, currentPage);
+    if (!html) break;
+    const parsed = extractVideaChannelPage(html, channelUrl, currentPage);
+    channelName = channelName || parsed.channelName;
+    pagesRead++;
+    for (const video of parsed.videos) {
+      if (!videos.has(video.url)) videos.set(video.url, video);
+      if (videos.size >= VIDEA_CHANNEL_MAX_VIDEOS) break;
+    }
+    hasNextPage = parsed.nextPage !== null;
+    page = parsed.nextPage || page + 1;
+    logServerEvent("info", "videa_import_page", {
+      requestId,
+      channel: new URL(channelUrl).pathname,
+      page: currentPage,
+      videosOnPage: parsed.videos.length,
+      videosCollected: videos.size,
+      nextPage: parsed.nextPage
+    });
+  }
+  if (hasNextPage && (pagesRead >= VIDEA_CHANNEL_MAX_PAGES || videos.size >= VIDEA_CHANNEL_MAX_VIDEOS)) {
+    truncated = true;
+  }
+  if (!pagesRead || !videos.size) {
+    const error = new Error("A megadott nyilvános Videa-csatornán nem található importálható videó.");
+    error.code = "videa_upstream";
+    throw error;
+  }
+
+  const groups = new Map();
+  const errors = [];
+  let failed = 0;
+  for (const video of videos.values()) {
+    const parsedTitle = parseVideaTitle(video.title, channelName);
+    if (!parsedTitle) {
+      failed++;
+      if (errors.length < 30) errors.push(`Nem sikerült felismerni a címet vagy az epizódszámot: ${video.title || video.url}`);
+      continue;
+    }
+    if (!video.playerUrl) {
+      failed++;
+      if (errors.length < 30) errors.push(`Nem található beágyazható Videa-lejátszó: ${video.url}`);
+      continue;
+    }
+    const groupKey = `${parsedTitle.mediaType}:${normalizedCatalogTitle(parsedTitle.title)}`;
+    if (!groups.has(groupKey)) {
+      groups.set(groupKey, { ...parsedTitle, videos: [] });
+    }
+    groups.get(groupKey).videos.push({
+      ...parsedTitle,
+      url: video.playerUrl,
+      videoPageUrl: video.url
+    });
+  }
+
+  const catalogRows = await db.all(
+    "SELECT media_type, tmdb_id, title, record_json FROM catalog_titles"
+  );
+  const catalogByTitle = new Map();
+  for (const row of catalogRows) {
+    const key = `${row.media_type}:${normalizedCatalogTitle(row.title)}`;
+    if (!catalogByTitle.has(key)) catalogByTitle.set(key, []);
+    catalogByTitle.get(key).push(row);
+  }
+
+  let imported = 0;
+  let duplicates = 0;
+  let titlesCreated = 0;
+  for (const [key, group] of groups) {
+    const matchingRows = catalogByTitle.get(key) || [];
+    let title;
+    try {
+      title = await saveVideaCatalogTitle(group, matchingRows, adminId);
+    } catch (error) {
+      if (!["ambiguous_videa_title", "custom_catalog_id_unavailable"].includes(error.code)) throw error;
+      failed += group.videos.length;
+      if (errors.length < 30) errors.push(error.message);
+      continue;
+    }
+    if (!matchingRows.length) {
+      titlesCreated++;
+      catalogByTitle.set(key, [{
+        media_type: group.mediaType,
+        tmdb_id: title.tmdbId,
+        title: title.title,
+        record_json: JSON.stringify(title)
+      }]);
+    } else if (group.mediaType === "tv") {
+      matchingRows[0].record_json = JSON.stringify(title);
+    }
+
+    for (const video of group.videos) {
+      const seasonNumber = group.mediaType === "tv" ? video.seasonNumber : null;
+      const episodeNumber = group.mediaType === "tv" ? video.episodeNumber : null;
+      const source = parseVideoSource(video.url);
+      if (!source || source.playerType !== "iframe") {
+        failed++;
+        if (errors.length < 30) errors.push(`Érvénytelen Videa-lejátszólink: ${video.videoPageUrl}`);
+        continue;
+      }
+      const urlHash = crypto.createHash("sha256")
+        .update(group.mediaType === "tv"
+          ? `${source.url}\0${seasonNumber}\0${episodeNumber}`
+          : source.url)
+        .digest("hex");
+      try {
+        await db.run(`
+          INSERT INTO media_links
+            (media_type, tmdb_id, season_number, episode_number, title, label, url, player_type, url_hash, created_at, created_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [
+          group.mediaType, title.tmdbId, seasonNumber, episodeNumber, title.title, "Videa",
+          source.url, source.playerType, urlHash, new Date().toISOString(), adminId
+        ]);
+        imported++;
+      } catch (error) {
+        if (error.code === "SQLITE_CONSTRAINT_UNIQUE" || error.code === "ER_DUP_ENTRY") {
+          duplicates++;
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  return {
+    videosFound: videos.size,
+    pagesRead,
+    titlesCreated,
+    imported,
+    duplicates,
+    failed,
+    truncated,
+    nextPage: truncated ? page : null,
+    errors
+  };
+}
+
+function isSameOriginSource(request, sourceUrl) {
+  const sourceOrigin = new URL(sourceUrl).origin;
+  const originHeader = request.get("Origin");
+  if (originHeader && originHeader !== "null") {
+    return URL.canParse(originHeader) && new URL(originHeader).origin === sourceOrigin;
+  }
+  return request.protocol === "https:" && sourceOrigin === `https://${request.get("host")}`;
+}
+
+async function passwordHash(password, salt = crypto.randomBytes(16).toString("hex")) {
+  const hash = await scrypt(password, salt, 64);
+  return { salt, hash: hash.toString("hex") };
+}
+
+async function verifyPassword(password, salt, expectedHash) {
+  const expected = Buffer.from(expectedHash, "hex");
+  const actual = await scrypt(password, salt, expected.length);
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+app.get("/api/home", async (request, response, next) => {
+  try {
+    const [trendingData, movieData, seriesData] = await Promise.all([
+      requestTmdb("trending/all/week"),
+      requestTmdb("discover/movie", { sort_by: "popularity.desc", include_adult: "false" }),
+      requestTmdb("discover/tv", { sort_by: "popularity.desc", include_adult: "false" })
+    ]);
+    response.json({
+      trending: normalizeResults(trendingData.results),
+      movies: normalizeResults(movieData.results, "movie"),
+      series: normalizeResults(seriesData.results, "tv"),
+      moviePage: movieData.page,
+      movieTotalPages: Math.min(movieData.total_pages || 1, 500),
+      movieTotalResults: movieData.total_results || 0,
+      seriesPage: seriesData.page,
+      seriesTotalPages: Math.min(seriesData.total_pages || 1, 500),
+      seriesTotalResults: seriesData.total_results || 0
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/catalog/added", async (request, response, next) => {
+  try {
+    const rows = await db.all("SELECT record_json FROM catalog_titles ORDER BY added_at DESC");
+    response.json({ titles: rows.map((row) => JSON.parse(row.record_json)) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/catalog", async (request, response, next) => {
+  const type = request.query.type;
+  const page = request.query.page === undefined ? 1 : Number(request.query.page);
+  if (!["movie", "tv"].includes(type) || !Number.isInteger(page) || page < 1 || page > 500) {
+    return response.status(400).json({
+      code: "invalid_catalog_page",
+      message: "Érvénytelen katalógus vagy oldalszám."
+    });
+  }
+
+  try {
+    const data = await requestTmdb(type === "movie" ? "discover/movie" : "discover/tv", {
+      sort_by: "popularity.desc",
+      include_adult: "false",
+      page
+    });
+    response.json({
+      results: normalizeResults(data.results, type),
+      page: data.page,
+      totalPages: Math.min(data.total_pages || 1, 500),
+      totalResults: data.total_results || 0
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/search", async (request, response, next) => {
+  const query = typeof request.query.query === "string" ? request.query.query.trim() : "";
+  const page = request.query.page === undefined ? 1 : Number(request.query.page);
+  if (!query || query.length > 80 || !Number.isInteger(page) || page < 1 || page > 500) {
+    return response.status(400).json({
+      code: "invalid_query",
+      message: "Adj meg egy legfeljebb 80 karakteres keresőkifejezést és érvényes oldalszámot."
+    });
+  }
+
+  try {
+    const searchData = await requestTmdb("search/multi", { query, include_adult: "false", page });
+    response.json({
+      results: normalizeResults(searchData.results),
+      page: searchData.page,
+      totalPages: Math.min(searchData.total_pages || 1, 500),
+      totalResults: searchData.total_results || 0
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/details/:mediaType/:tmdbId", async (request, response, next) => {
+  const { mediaType } = request.params;
+  const tmdbId = Number(request.params.tmdbId);
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1) {
+    return response.status(400).json({
+      code: "invalid_title",
+      message: "Érvénytelen film- vagy sorozatazonosító."
+    });
+  }
+
+  try {
+    const catalogTitle = await db.get(
+      "SELECT record_json FROM catalog_titles WHERE media_type = ? AND tmdb_id = ?",
+      [mediaType, tmdbId]
+    );
+    let catalogRecord = null;
+    if (catalogTitle) {
+      catalogRecord = JSON.parse(catalogTitle.record_json);
+      if (catalogRecord.isCustom) {
+        response.json({
+          title: catalogRecord.title,
+          backdropPath: catalogRecord.backdropPath || "",
+          posterPath: catalogRecord.posterPath || "",
+          overview: catalogRecord.description || "",
+          rating: catalogRecord.rating || "—",
+          releaseDate: catalogRecord.year ? `${catalogRecord.year}-01-01` : "",
+          genres: catalogRecord.genres || [],
+          runtime: 0,
+          numberOfSeasons: catalogRecord.seasons?.length || 0,
+          numberOfEpisodes: (catalogRecord.seasons || []).reduce((count, season) => count + season.episodeCount, 0),
+          seasons: catalogRecord.seasons || [],
+          officialTrailer: null,
+          isCustom: true
+        });
+        return;
+      }
+    }
+    const [details, videoData] = await Promise.all([
+      requestTmdb(`${mediaType}/${tmdbId}`),
+      requestTmdb(`${mediaType}/${tmdbId}/videos`)
+    ]);
+    const trailer = (videoData.results || []).find((video) =>
+      video.site === "YouTube" &&
+      video.type === "Trailer" &&
+      video.official === true &&
+      typeof video.key === "string" &&
+      /^[A-Za-z0-9_-]{6,20}$/.test(video.key)
+    );
+    let artwork = { posterPath: "", backdropPath: "" };
+    if (!details.poster_path && !details.backdrop_path) {
+      try {
+        artwork = await requestArtwork(mediaType, tmdbId);
+      } catch (error) {
+        console.error("TMDB artwork lookup failed:", error.message);
+      }
+    }
+    const tmdbSeasons = (details.seasons || []).map((season) => ({
+      name: season.name || "",
+      seasonNumber: season.season_number,
+      episodeCount: season.episode_count || 0,
+      airDate: season.air_date || "",
+      posterPath: season.poster_path || "",
+      episodes: []
+    }));
+    const catalogEpisodes = (catalogRecord?.seasons || []).flatMap((season) =>
+      (season.episodes || []).map((episode) => ({
+        ...episode,
+        seasonNumber: season.seasonNumber
+      })));
+    const seasons = mergeCatalogSeasons(tmdbSeasons, catalogEpisodes);
+    response.json({
+      title: details.name || details.title || "",
+      backdropPath: details.backdrop_path || artwork.backdropPath,
+      posterPath: details.poster_path || artwork.posterPath,
+      overview: details.overview || "",
+      rating: Number.isFinite(Number(details.vote_average)) && Number(details.vote_average) > 0
+        ? Number(details.vote_average).toFixed(1).replace(".", ",") : "—",
+      releaseDate: details.release_date || details.first_air_date || "",
+      genres: (details.genres || []).map((item) => item.name).filter(Boolean),
+      runtime: details.runtime || details.episode_run_time?.[0] || 0,
+      numberOfSeasons: Math.max(details.number_of_seasons || 0, seasons.filter((season) => season.seasonNumber > 0).length),
+      numberOfEpisodes: Math.max(
+        details.number_of_episodes || 0,
+        seasons.reduce((count, season) => count + Math.max(season.episodeCount, season.episodes.length), 0)
+      ),
+      seasons,
+      officialTrailer: trailer ? { key: trailer.key, name: trailer.name || "Hivatalos előzetes" } : null,
+      isCustom: false
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/details/tv/:tmdbId/seasons/:seasonNumber", async (request, response, next) => {
+  const tmdbId = Number(request.params.tmdbId);
+  const seasonNumber = Number(request.params.seasonNumber);
+  if (!Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
+      !Number.isSafeInteger(seasonNumber) || seasonNumber < 0 || seasonNumber > 1000) {
+    return response.status(400).json({ code: "invalid_season", message: "Érvénytelen sorozat- vagy évadazonosító." });
+  }
+
+  try {
+    const catalogTitle = await db.get(
+      "SELECT record_json FROM catalog_titles WHERE media_type = 'tv' AND tmdb_id = ?",
+      [tmdbId]
+    );
+    let catalogRecord = null;
+    if (catalogTitle) {
+      catalogRecord = JSON.parse(catalogTitle.record_json);
+      if (catalogRecord.isCustom) {
+        const customSeason = (catalogRecord.seasons || []).find((item) => item.seasonNumber === seasonNumber);
+        if (!customSeason) {
+          return response.status(404).json({
+            code: "custom_season_not_found",
+            message: "Ehhez a saját sorozatadatlaphoz még nincs megadva ez az évad."
+          });
+        }
+        response.json({
+          name: customSeason.name || `${seasonNumber}. évad`,
+          seasonNumber,
+          episodes: customSeason.episodes || []
+        });
+        return;
+      }
+    }
+    const season = await requestTmdb(`tv/${tmdbId}/season/${seasonNumber}`);
+    const importedSeason = (catalogRecord?.seasons || []).find((item) => item.seasonNumber === seasonNumber);
+    const mergedSeason = mergeCatalogSeasons([{
+      name: season.name || "",
+      seasonNumber: season.season_number ?? seasonNumber,
+      episodeCount: season.episodes?.length || 0,
+      episodes: (season.episodes || []).map((episode) => ({
+        episodeNumber: episode.episode_number,
+        name: episode.name || "",
+        overview: episode.overview || "",
+        airDate: episode.air_date || "",
+        runtime: episode.runtime || 0,
+        stillPath: episode.still_path || ""
+      }))
+    }], (importedSeason?.episodes || []).map((episode) => ({
+      ...episode,
+      seasonNumber
+    })))[0];
+    const originalNames = new Map((season.episodes || []).map((episode) => [
+      Number(episode.episode_number),
+      typeof episode.original_name === "string" ? episode.original_name : ""
+    ]));
+    response.json({
+      name: season.name || "",
+      seasonNumber: season.season_number ?? seasonNumber,
+      episodes: mergedSeason.episodes.map((episode) => ({
+        ...episode,
+        originalName: originalNames.get(Number(episode.episodeNumber)) || ""
+      }))
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/artwork/:mediaType/:tmdbId", async (request, response, next) => {
+  const { mediaType } = request.params;
+  const tmdbId = Number(request.params.tmdbId);
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1) {
+    return response.status(400).json({ code: "invalid_title", message: "Érvénytelen film- vagy sorozatazonosító." });
+  }
+  try {
+    response.json(await requestArtwork(mediaType, tmdbId));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/video-links/:mediaType/:tmdbId", async (request, response) => {
+  const { mediaType } = request.params;
+  const tmdbId = Number(request.params.tmdbId);
+  const hasSeason = request.query.seasonNumber !== undefined;
+  const hasEpisode = request.query.episodeNumber !== undefined;
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1) {
+    return response.status(400).json({ code: "invalid_title", message: "Érvénytelen film- vagy sorozatazonosító." });
+  }
+  if (hasSeason !== hasEpisode) {
+    return response.status(400).json({ code: "invalid_episode", message: "Az évad és epizódszám együtt szükséges." });
+  }
+  let links;
+  if (hasSeason) {
+    const seasonNumber = Number(request.query.seasonNumber);
+    const episodeNumber = Number(request.query.episodeNumber);
+    if (mediaType !== "tv" || !Number.isSafeInteger(seasonNumber) || seasonNumber < 0 ||
+        !Number.isSafeInteger(episodeNumber) || episodeNumber < 1) {
+      return response.status(400).json({ code: "invalid_episode", message: "Érvénytelen évad- vagy epizódszám." });
+    }
+    links = await db.all(`
+      SELECT id, label, player_type, url, season_number, episode_number
+      FROM media_links
+      WHERE media_type = ? AND tmdb_id = ? AND season_number = ? AND episode_number = ?
+      ORDER BY id
+    `, [mediaType, tmdbId, seasonNumber, episodeNumber]);
+  } else if (request.query.scope === "title") {
+    links = await db.all(`
+      SELECT id, label, player_type, url, season_number, episode_number
+      FROM media_links
+      WHERE media_type = ? AND tmdb_id = ? AND season_number IS NULL
+      ORDER BY id
+    `, [mediaType, tmdbId]);
+  } else {
+    links = await db.all(`
+      SELECT id, label, player_type, url, season_number, episode_number
+      FROM media_links
+      WHERE media_type = ? AND tmdb_id = ?
+      ORDER BY id
+    `, [mediaType, tmdbId]);
+  }
+  response.json({ links });
+});
+
+app.get("/api/auth/me", (request, response) => {
+  response.json({ user: request.user || null });
+});
+
+app.get("/api/public-config", (request, response) => {
+  response.json({ publicBaseUrl: PUBLIC_BASE_URL });
+});
+
+app.post("/api/devices/pairing", pairingCreateRateLimit, async (request, response) => {
+  const now = Date.now();
+  const code = crypto.randomBytes(5).toString("hex").toUpperCase();
+  const pollToken = crypto.randomBytes(32).toString("base64url");
+  const deviceId = crypto.randomBytes(32).toString("hex");
+  const expiresAt = now + 5 * 60 * 1000;
+  await db.run("DELETE FROM device_pairings WHERE expires_at <= ?", [now]);
+  await db.run(`
+    INSERT INTO device_pairings (poll_token_hash, code_hash, created_at, expires_at, device_id, claimed_by)
+    VALUES (?, ?, ?, ?, ?, NULL)
+  `, [hashSessionToken(pollToken), hashSessionToken(code), now, expiresAt, deviceId]);
+  response.status(201).json({ code, pollToken, deviceId, expiresAt });
+});
+
+app.get("/api/devices/pairing/status/:pollToken", pairingPollRateLimit, async (request, response) => {
+  const pollToken = request.params.pollToken;
+  if (!/^[A-Za-z0-9_-]{43}$/.test(pollToken)) {
+    return response.status(400).json({ code: "invalid_pairing_token", message: "Érvénytelen TV-kapcsolati azonosító." });
+  }
+  const pollTokenHash = hashSessionToken(pollToken);
+  const pairing = await db.get(
+    "SELECT claimed_by, expires_at, device_id FROM device_pairings WHERE poll_token_hash = ?",
+    [pollTokenHash]
+  );
+  if (!pairing || Number(pairing.expires_at) <= Date.now()) {
+    if (pairing) await db.run("DELETE FROM device_pairings WHERE poll_token_hash = ?", [pollTokenHash]);
+    return response.status(410).json({ code: "pairing_expired", message: "A TV-kapcsolási kód lejárt. Kérj új kódot a TV-n." });
+  }
+  if (!pairing.claimed_by) return response.json({ status: "pending" });
+
+  const user = await db.get("SELECT id, email, role, created_at FROM users WHERE id = ?", [pairing.claimed_by]);
+  if (!user) {
+    await db.run("DELETE FROM device_pairings WHERE poll_token_hash = ?", [pollTokenHash]);
+    return response.status(410).json({ code: "pairing_expired", message: "A fiók már nem érhető el. Kérj új kódot a TV-n." });
+  }
+
+  const token = crypto.randomBytes(32).toString("base64url");
+  const tokenHash = hashSessionToken(token);
+  const deviceId = pairing.device_id || crypto.randomBytes(32).toString("hex");
+  const maxAge = DEVICE_SESSION_MAX_AGE;
+  const sessionExpiresAt = Date.now() + maxAge;
+  const consumed = await db.transaction(async (transaction) => {
+    const deleted = await transaction.run(
+      "DELETE FROM device_pairings WHERE poll_token_hash = ? AND claimed_by = ? AND expires_at > ?",
+      [pollTokenHash, user.id, Date.now()]
+    );
+    if (!deleted.changes) return false;
+    await transaction.run("DELETE FROM sessions WHERE expires_at <= ?", [Date.now()]);
+    await transaction.run(
+      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+      [tokenHash, user.id, sessionExpiresAt, new Date().toISOString()]
+    );
+    await transaction.run(`
+      INSERT INTO paired_devices (device_id, user_id, device_name, session_token_hash, last_seen, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `, [deviceId, user.id, "MovieX TV", tokenHash, Date.now(), new Date().toISOString()]);
+    return true;
+  });
+  if (!consumed) {
+    return response.status(410).json({ code: "pairing_expired", message: "A TV-kapcsolási kód már fel lett használva." });
+  }
+  response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+  response.json({ status: "paired", user: publicUser(user), deviceId });
+});
+
+app.post("/api/devices/pairing/claim", pairingClaimRateLimit, requireAuth, async (request, response) => {
+  const code = typeof request.body?.code === "string"
+    ? request.body.code.replace(/\s+/g, "").toUpperCase()
+    : "";
+  if (!/^[A-F0-9]{10}$/.test(code)) {
+    return response.status(400).json({ code: "invalid_pairing_code", message: "Írd be a TV-n látható 10 karakteres kódot." });
+  }
+  const codeHash = hashSessionToken(code);
+  const pairing = await db.get(
+    "SELECT poll_token_hash, claimed_by, expires_at FROM device_pairings WHERE code_hash = ?",
+    [codeHash]
+  );
+  if (!pairing || Number(pairing.expires_at) <= Date.now()) {
+    if (pairing) await db.run("DELETE FROM device_pairings WHERE poll_token_hash = ?", [pairing.poll_token_hash]);
+    return response.status(410).json({ code: "pairing_expired", message: "A TV-kapcsolási kód lejárt vagy érvénytelen. Kérj új kódot a TV-n." });
+  }
+  if (pairing.claimed_by) {
+    return response.status(409).json({ code: "pairing_already_claimed", message: "Ezt a TV-kapcsolási kódot már felhasználták." });
+  }
+  const result = await db.run(
+    "UPDATE device_pairings SET claimed_by = ? WHERE poll_token_hash = ? AND claimed_by IS NULL AND expires_at > ?",
+    [request.user.id, pairing.poll_token_hash, Date.now()]
+  );
+  if (!result.changes) {
+    return response.status(409).json({ code: "pairing_already_claimed", message: "Ezt a TV-kapcsolási kódot már felhasználták." });
+  }
+  response.json({ ok: true });
+});
+
+app.get("/api/devices", requireAuth, async (request, response) => {
+  const devices = await db.all(`
+    SELECT device_id AS id, device_name AS name, last_seen AS lastSeen, created_at AS createdAt
+    FROM paired_devices WHERE user_id = ? ORDER BY created_at DESC
+  `, [request.user.id]);
+  response.json({
+    devices: devices.map((device) => ({
+      ...device,
+      isOnline: Date.now() - Number(device.lastSeen) <= 30000
+    }))
+  });
+});
+
+app.get("/api/devices/current", requireAuth, async (request, response) => {
+  const device = await db.get(`
+    SELECT device_id AS id, device_name AS name
+    FROM paired_devices
+    WHERE user_id = ? AND session_token_hash = ?
+  `, [request.user.id, request.sessionTokenHash]);
+  if (!device) {
+    return response.status(404).json({ code: "device_not_paired", message: "Ez az eszköz még nincs TV-ként összekapcsolva." });
+  }
+  await db.run("UPDATE paired_devices SET last_seen = ? WHERE device_id = ?", [Date.now(), device.id]);
+  response.json({ device });
+});
+
+app.post("/api/devices/:id/poll", requireAuth, async (request, response) => {
+  const deviceId = request.params.id;
+  if (!/^[a-f0-9]{64}$/.test(deviceId)) {
+    return response.status(400).json({ code: "invalid_device", message: "Érvénytelen eszközazonosító." });
+  }
+  const result = await db.transaction(async (transaction) => {
+    const lock = db.driver === "mysql" ? " FOR UPDATE" : "";
+    const device = await transaction.get(`
+      SELECT device_id FROM paired_devices
+      WHERE device_id = ? AND user_id = ? AND session_token_hash = ?${lock}
+    `, [deviceId, request.user.id, request.sessionTokenHash]);
+    if (!device) return { error: "device_session_mismatch" };
+    const now = Date.now();
+    await transaction.run("UPDATE paired_devices SET last_seen = ? WHERE device_id = ?", [now, deviceId]);
+    await transaction.run("DELETE FROM device_commands WHERE device_id = ? AND expires_at <= ?", [deviceId, now]);
+    const commands = await transaction.all(`
+      SELECT id, command_json FROM device_commands
+      WHERE device_id = ? AND expires_at > ?
+      ORDER BY id LIMIT 50
+    `, [deviceId, now]);
+    if (commands.length) {
+      const ids = commands.map((command) => Number(command.id));
+      await transaction.run(
+        `DELETE FROM device_commands WHERE device_id = ? AND id IN (${ids.map(() => "?").join(",")})`,
+        [deviceId, ...ids]
+      );
+    }
+    return { commands: commands.map((command) => JSON.parse(command.command_json)) };
+  });
+  if (result.error) {
+    return response.status(403).json({ code: result.error, message: "Ez az eszköz nincs ehhez a TV-munkamenethez kapcsolva." });
+  }
+  response.json({ commands: result.commands });
+});
+
+app.post("/api/devices/:id/commands", requireAuth, async (request, response) => {
+  const deviceId = request.params.id;
+  const command = request.body?.command;
+  if (!/^[a-f0-9]{64}$/.test(deviceId) || !command || typeof command !== "object" || Array.isArray(command)) {
+    return response.status(400).json({ code: "invalid_device_command", message: "Érvénytelen TV-parancs." });
+  }
+  let normalizedCommand;
+  if (command.type === "open-title" || command.type === "play-episode") {
+    const mediaType = command.mediaType;
+    const tmdbId = Number(command.tmdbId);
+    const positionSeconds = command.positionSeconds === undefined ? 0 : Number(command.positionSeconds);
+    if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
+        !Number.isSafeInteger(positionSeconds) || positionSeconds < 0 || positionSeconds > 86400 ||
+        (command.type === "play-episode" && (mediaType !== "tv" ||
+          !Number.isSafeInteger(Number(command.seasonNumber)) || Number(command.seasonNumber) < 0 ||
+          !Number.isSafeInteger(Number(command.episodeNumber)) || Number(command.episodeNumber) < 1))) {
+      return response.status(400).json({ code: "invalid_device_command", message: "A címhez vagy epizódhoz tartozó TV-parancs hibás." });
+    }
+    normalizedCommand = {
+      type: command.type,
+      mediaType,
+      tmdbId,
+      positionSeconds,
+      ...(command.type === "play-episode"
+        ? { seasonNumber: Number(command.seasonNumber), episodeNumber: Number(command.episodeNumber) }
+        : {})
+    };
+  } else if ([
+    "previous-episode", "next-episode", "toggle-playback",
+    "seek-back", "seek-forward", "toggle-mute", "close-player"
+  ].includes(command.type)) {
+    normalizedCommand = { type: command.type };
+  } else {
+    return response.status(400).json({ code: "invalid_device_command", message: "Nem támogatott TV-parancs." });
+  }
+
+  const result = await db.transaction(async (transaction) => {
+    const device = await transaction.get(
+      "SELECT last_seen FROM paired_devices WHERE device_id = ? AND user_id = ?",
+      [deviceId, request.user.id]
+    );
+    if (!device) return { error: "device_not_found" };
+    if (Date.now() - Number(device.last_seen) > 30000) return { error: "device_offline" };
+    const now = Date.now();
+    await transaction.run("DELETE FROM device_commands WHERE device_id = ? AND expires_at <= ?", [deviceId, now]);
+    await transaction.run(
+      "INSERT INTO device_commands (device_id, command_json, created_at, expires_at) VALUES (?, ?, ?, ?)",
+      [deviceId, JSON.stringify(normalizedCommand), now, now + 60000]
+    );
+    return {};
+  });
+  if (result.error === "device_not_found") {
+    return response.status(404).json({ code: result.error, message: "A TV már nincs összekapcsolva." });
+  }
+  if (result.error === "device_offline") {
+    return response.status(409).json({ code: result.error, message: "A TV jelenleg nem érhető el. Ellenőrizd, hogy be van-e kapcsolva." });
+  }
+  response.status(202).json({ ok: true });
+});
+
+app.delete("/api/devices/:id", requireAuth, async (request, response) => {
+  const deviceId = request.params.id;
+  if (!/^[a-f0-9]{64}$/.test(deviceId)) {
+    return response.status(400).json({ code: "invalid_device", message: "Érvénytelen eszközazonosító." });
+  }
+  const result = await db.transaction(async (transaction) => {
+    const device = await transaction.get(
+      "SELECT session_token_hash FROM paired_devices WHERE device_id = ? AND user_id = ?",
+      [deviceId, request.user.id]
+    );
+    if (!device) return false;
+    await transaction.run("DELETE FROM sessions WHERE token_hash = ?", [device.session_token_hash]);
+    await transaction.run("DELETE FROM paired_devices WHERE device_id = ?", [deviceId]);
+    return true;
+  });
+  if (!result) return response.status(404).json({ code: "device_not_found", message: "A csatlakoztatott TV nem található." });
+  response.json({ ok: true });
+});
+
+app.get("/api/watch-state", requireAuth, async (request, response) => {
+  const [progressRows, watchedRows] = await Promise.all([
+    db.all(`
+      SELECT media_type, tmdb_id, title, season_number, episode_number,
+        position_seconds, record_json, updated_at
+      FROM watch_progress WHERE user_id = ? ORDER BY updated_at DESC
+    `, [request.user.id]),
+    db.all(`
+      SELECT tmdb_id, season_number, episode_number
+      FROM watched_episodes WHERE user_id = ? ORDER BY watched_at DESC
+    `, [request.user.id])
+  ]);
+  response.json({
+    progress: progressRows.map((row) => ({
+      mediaType: row.media_type,
+      tmdbId: Number(row.tmdb_id),
+      title: row.title,
+      seasonNumber: row.season_number === null ? null : Number(row.season_number),
+      episodeNumber: row.episode_number === null ? null : Number(row.episode_number),
+      positionSeconds: Number(row.position_seconds),
+      record: JSON.parse(row.record_json),
+      updatedAt: row.updated_at
+    })),
+    watchedEpisodes: watchedRows.map((row) => ({
+      tmdbId: Number(row.tmdb_id),
+      seasonNumber: Number(row.season_number),
+      episodeNumber: Number(row.episode_number)
+    }))
+  });
+});
+
+app.post("/api/watch-progress", requireAuth, async (request, response) => {
+  const body = request.body || {};
+  const mediaType = body.mediaType;
+  const tmdbId = Number(body.tmdbId);
+  const seasonNumber = body.seasonNumber === null || body.seasonNumber === undefined
+    ? null : Number(body.seasonNumber);
+  const episodeNumber = body.episodeNumber === null || body.episodeNumber === undefined
+    ? null : Number(body.episodeNumber);
+  const positionSeconds = Number(body.positionSeconds);
+  const record = body.record;
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
+      !Number.isSafeInteger(positionSeconds) || positionSeconds < 0 || positionSeconds > 604800 ||
+      !record || typeof record.title !== "string" || !record.title.trim() || record.title.length > 300 ||
+      (mediaType === "tv" && (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0 ||
+        !Number.isSafeInteger(episodeNumber) || episodeNumber < 1)) ||
+      (mediaType === "movie" && (seasonNumber !== null || episodeNumber !== null))) {
+    return response.status(400).json({ code: "invalid_watch_progress", message: "Érvénytelen megtekintési állapot." });
+  }
+
+  const normalizedRecord = normalizeCatalogRecord(record, mediaType, tmdbId);
+  const updatedAt = new Date().toISOString();
+  const upsert = db.driver === "mysql"
+    ? `INSERT INTO watch_progress
+         (user_id, media_type, tmdb_id, title, season_number, episode_number, position_seconds, record_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE title = VALUES(title), season_number = VALUES(season_number),
+         episode_number = VALUES(episode_number), position_seconds = VALUES(position_seconds),
+         record_json = VALUES(record_json), updated_at = VALUES(updated_at)`
+    : `INSERT INTO watch_progress
+         (user_id, media_type, tmdb_id, title, season_number, episode_number, position_seconds, record_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, media_type, tmdb_id) DO UPDATE SET title = excluded.title,
+         season_number = excluded.season_number, episode_number = excluded.episode_number,
+         position_seconds = excluded.position_seconds, record_json = excluded.record_json,
+         updated_at = excluded.updated_at`;
+  await db.run(upsert, [
+    request.user.id, mediaType, tmdbId, normalizedRecord.title, seasonNumber, episodeNumber,
+    positionSeconds, JSON.stringify(normalizedRecord), updatedAt
+  ]);
+  response.json({ ok: true, updatedAt });
+});
+
+app.put("/api/watched-episodes", requireAuth, async (request, response) => {
+  const body = request.body || {};
+  const tmdbId = Number(body.tmdbId);
+  const seasonNumber = Number(body.seasonNumber);
+  const episodeNumber = Number(body.episodeNumber);
+  if (!Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
+      !Number.isSafeInteger(seasonNumber) || seasonNumber < 0 ||
+      !Number.isSafeInteger(episodeNumber) || episodeNumber < 1 ||
+      typeof body.watched !== "boolean") {
+    return response.status(400).json({ code: "invalid_watched_episode", message: "Érvénytelen epizódmegjelölés." });
+  }
+  if (body.watched) {
+    const upsert = db.driver === "mysql"
+      ? `INSERT INTO watched_episodes (user_id, media_type, tmdb_id, season_number, episode_number, watched_at)
+         VALUES (?, 'tv', ?, ?, ?, ?) ON DUPLICATE KEY UPDATE watched_at = VALUES(watched_at)`
+      : `INSERT INTO watched_episodes (user_id, media_type, tmdb_id, season_number, episode_number, watched_at)
+         VALUES (?, 'tv', ?, ?, ?, ?)
+         ON CONFLICT(user_id, media_type, tmdb_id, season_number, episode_number)
+         DO UPDATE SET watched_at = excluded.watched_at`;
+    await db.run(upsert, [
+      request.user.id, tmdbId, seasonNumber, episodeNumber, new Date().toISOString()
+    ]);
+  } else {
+    await db.run(`
+      DELETE FROM watched_episodes
+      WHERE user_id = ? AND media_type = 'tv' AND tmdb_id = ? AND season_number = ? AND episode_number = ?
+    `, [request.user.id, tmdbId, seasonNumber, episodeNumber]);
+  }
+  response.json({ watched: body.watched });
+});
+
+app.post("/api/playbacks", requireAuth, async (request, response) => {
+  const body = request.body || {};
+  const mediaType = body.mediaType;
+  const tmdbId = Number(body.tmdbId);
+  const seasonNumber = body.seasonNumber === null || body.seasonNumber === undefined
+    ? null : Number(body.seasonNumber);
+  const episodeNumber = body.episodeNumber === null || body.episodeNumber === undefined
+    ? null : Number(body.episodeNumber);
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
+      ((seasonNumber === null) !== (episodeNumber === null)) ||
+      (seasonNumber !== null && (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0 ||
+        !Number.isSafeInteger(episodeNumber) || episodeNumber < 1)) ||
+      (mediaType === "movie" && seasonNumber !== null)) {
+    return response.status(400).json({ code: "invalid_playback", message: "Érvénytelen lejátszási adat." });
+  }
+  const playbackId = crypto.randomUUID();
+  const now = Date.now();
+  const started = await db.transaction(async (transaction) => {
+    if (db.driver === "mysql") {
+      await transaction.get("SELECT id FROM users WHERE id = ? FOR UPDATE", [request.user.id]);
+    }
+    await transaction.run("DELETE FROM active_playbacks WHERE last_seen <= ?", [now - PLAYBACK_LEASE_MS]);
+    const { count } = await transaction.get(
+      "SELECT COUNT(*) AS count FROM active_playbacks WHERE user_id = ?",
+      [request.user.id]
+    );
+    if (Number(count) >= PLAYBACK_LIMIT) return false;
+    await transaction.run(`
+      INSERT INTO active_playbacks (playback_id, user_id, media_type, tmdb_id, last_seen)
+      VALUES (?, ?, ?, ?, ?)
+    `, [playbackId, request.user.id, mediaType, tmdbId, now]);
+    return true;
+  });
+  if (!started) {
+    return response.status(409).json({
+      code: "playback_limit_reached",
+      message: "A fiókban már három lejátszás aktív. Állíts le egy másik eszközön futó lejátszást, majd próbáld újra."
+    });
+  }
+  response.status(201).json({ playbackId, limit: PLAYBACK_LIMIT });
+});
+
+app.patch("/api/playbacks/:playbackId", requireAuth, async (request, response) => {
+  const playbackId = request.params.playbackId;
+  if (!/^[0-9a-f-]{36}$/i.test(playbackId)) {
+    return response.status(400).json({ code: "invalid_playback", message: "Érvénytelen lejátszási azonosító." });
+  }
+  const result = await db.run(
+    "UPDATE active_playbacks SET last_seen = ? WHERE playback_id = ? AND user_id = ?",
+    [Date.now(), playbackId, request.user.id]
+  );
+  if (!result.changes) {
+    return response.status(404).json({ code: "playback_not_found", message: "A lejátszás lejárt. Indítsd újra." });
+  }
+  response.json({ ok: true });
+});
+
+app.delete("/api/playbacks/:playbackId", requireAuth, async (request, response) => {
+  const playbackId = request.params.playbackId;
+  if (!/^[0-9a-f-]{36}$/i.test(playbackId)) {
+    return response.status(400).json({ code: "invalid_playback", message: "Érvénytelen lejátszási azonosító." });
+  }
+  await db.run(
+    "DELETE FROM active_playbacks WHERE playback_id = ? AND user_id = ?",
+    [playbackId, request.user.id]
+  );
+  response.json({ ok: true });
+});
+
+app.post("/api/auth/register", authRateLimit, async (request, response, next) => {
+  const body = request.body || {};
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const password = typeof body.password === "string" ? body.password : "";
+
+  if (!validEmail(email)) {
+    return response.status(400).json({ code: "invalid_email", message: "Adj meg egy érvényes e-mail-címet." });
+  }
+  if (password.length < 12 || password.length > 128) {
+    return response.status(400).json({ code: "invalid_password", message: "A jelszó 12–128 karakter hosszú legyen." });
+  }
+  if (email === ADMIN_EMAIL) {
+    return response.status(409).json({ code: "reserved_email", message: "Ez az e-mail-cím az adminfiók számára van fenntartva." });
+  }
+
+  try {
+    const { salt, hash } = await passwordHash(password);
+    await db.run(`
+      INSERT INTO users (email, password_salt, password_hash, role, created_at)
+      VALUES (?, ?, ?, 'user', ?)
+    `, [email, salt, hash, new Date().toISOString()]);
+    const user = await db.get("SELECT id, email, role, created_at FROM users WHERE email = ?", [email]);
+    await createSession(user, response);
+    response.status(201).json({ user: publicUser(user) });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE" || error.code === "ER_DUP_ENTRY") {
+      return response.status(409).json({ code: "email_in_use", message: "Ezzel az e-mail-címmel már létezik fiók." });
+    }
+    next(error);
+  }
+});
+
+app.post("/api/auth/login", authRateLimit, async (request, response, next) => {
+  const body = request.body || {};
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const password = typeof body.password === "string" ? body.password : "";
+
+  try {
+    const user = await db.get("SELECT * FROM users WHERE email = ?", [email]);
+    if (!user || !password || !(await verifyPassword(password, user.password_salt, user.password_hash))) {
+      return response.status(401).json({ code: "invalid_credentials", message: "Hibás e-mail-cím vagy jelszó." });
+    }
+    await createSession(user, response);
+    response.json({ user: publicUser(user) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth/logout", async (request, response, next) => {
+  try {
+    if (request.sessionTokenHash) {
+      await db.run("DELETE FROM sessions WHERE token_hash = ?", [request.sessionTokenHash]);
+    }
+    response.clearCookie(SESSION_COOKIE, cookieOptions());
+    response.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/favorites", requireAuth, async (request, response) => {
+  const rows = await db.all("SELECT record_json FROM favorites WHERE user_id = ? ORDER BY saved_at DESC", [request.user.id]);
+  response.json({ favorites: rows.map((row) => JSON.parse(row.record_json)) });
+});
+
+app.post("/api/favorites", requireAuth, async (request, response) => {
+  const body = request.body || {};
+  const { tmdbId, mediaType } = body;
+  const record = body.record;
+  if (!Number.isSafeInteger(tmdbId) || tmdbId < 1 || !["movie", "tv"].includes(mediaType) ||
+      !record || typeof record.title !== "string" || !record.title.trim() || record.title.length > 300) {
+    return response.status(400).json({ code: "invalid_favorite", message: "Érvénytelen film- vagy sorozatadat." });
+  }
+  const listStatus = record.listStatus === undefined ? "want-to-watch" : record.listStatus;
+  if (!["want-to-watch", "watching", "watched"].includes(listStatus)) {
+    return response.status(400).json({ code: "invalid_favorite_status", message: "Érvénytelen sajátlista-állapot." });
+  }
+
+  const genres = Array.isArray(record.genres)
+    ? record.genres.filter((item) => typeof item === "string").slice(0, 12).map((item) => item.slice(0, 60))
+    : [];
+  const validImagePath = (value) => typeof value === "string" && /^\/[\w./-]{1,250}$/.test(value) ? value : "";
+  const normalized = {
+    key: `${mediaType}:${tmdbId}`,
+    tmdbId,
+    mediaType,
+    type: mediaType === "movie" ? "Film" : "Sorozat",
+    title: record.title.trim(),
+    listStatus,
+    year: typeof record.year === "string" && /^\d{4}$/.test(record.year) ? record.year : "",
+    genres,
+    rating: typeof record.rating === "string" && record.rating.length <= 8 ? record.rating : "—",
+    description: typeof record.description === "string" ? record.description.slice(0, 3000) : "",
+    posterPath: validImagePath(record.posterPath),
+    backdropPath: validImagePath(record.backdropPath)
+  };
+  const upsert = db.driver === "mysql"
+    ? `INSERT INTO favorites (user_id, media_type, tmdb_id, record_json, saved_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE record_json = VALUES(record_json)`
+    : `INSERT INTO favorites (user_id, media_type, tmdb_id, record_json, saved_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, media_type, tmdb_id) DO UPDATE SET
+         record_json = excluded.record_json`;
+  await db.run(upsert, [
+    request.user.id, mediaType, tmdbId, JSON.stringify(normalized), new Date().toISOString()
+  ]);
+  response.status(201).json({ favorite: normalized });
+});
+
+app.delete("/api/favorites/:mediaType/:tmdbId", requireAuth, async (request, response) => {
+  const tmdbId = Number(request.params.tmdbId);
+  if (!["movie", "tv"].includes(request.params.mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1) {
+    return response.status(400).json({ code: "invalid_favorite", message: "Érvénytelen film- vagy sorozatazonosító." });
+  }
+  await db.run("DELETE FROM favorites WHERE user_id = ? AND media_type = ? AND tmdb_id = ?",
+    [request.user.id, request.params.mediaType, tmdbId]);
+  response.json({ ok: true });
+});
+
+app.get("/api/requests", requireAuth, async (request, response) => {
+  const requests = await db.all(`
+    SELECT id, title, media_type AS mediaType, note, status,
+      created_at AS createdAt, updated_at AS updatedAt
+    FROM media_requests
+    WHERE user_id = ?
+    ORDER BY created_at DESC, id DESC
+    LIMIT 100
+  `, [request.user.id]);
+  response.json({ requests });
+});
+
+app.post("/api/requests", requireAuth, authRateLimit, async (request, response) => {
+  const body = request.body || {};
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  const mediaType = body.mediaType;
+  const invalidNote = body.note !== undefined && typeof body.note !== "string";
+  const note = typeof body.note === "string" ? body.note.trim() : "";
+  if (title.length < 2 || title.length > 120 || /[\u0000-\u001f\u007f]/.test(title) ||
+      !["movie", "tv"].includes(mediaType) || invalidNote || note.length > 500) {
+    return response.status(400).json({
+      code: "invalid_media_request",
+      message: "Adj meg egy 2–120 karakteres címet, válassz film vagy sorozat típust, és legfeljebb 500 karakteres megjegyzést írj."
+    });
+  }
+
+  const { count } = await db.get(
+    "SELECT COUNT(*) AS count FROM media_requests WHERE user_id = ? AND status = 'pending'",
+    [request.user.id]
+  );
+  if (Number(count) >= 20) {
+    return response.status(429).json({
+      code: "too_many_pending_requests",
+      message: "Legfeljebb 20 függő kérésed lehet. Várd meg, amíg az admin feldolgozza valamelyiket."
+    });
+  }
+
+  const duplicate = await db.get(`
+    SELECT id FROM media_requests
+    WHERE user_id = ? AND media_type = ? AND LOWER(title) = LOWER(?) AND status = 'pending'
+  `, [request.user.id, mediaType, title]);
+  if (duplicate) {
+    return response.status(409).json({
+      code: "duplicate_media_request",
+      message: "Ezt a címet már kérted, és a kérés még feldolgozás alatt van."
+    });
+  }
+
+  const now = new Date().toISOString();
+  const result = await db.run(`
+    INSERT INTO media_requests (user_id, title, media_type, note, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 'pending', ?, ?)
+  `, [request.user.id, title, mediaType, note, now, now]);
+  response.status(201).json({
+    request: {
+      id: result.insertId,
+      title,
+      mediaType,
+      note,
+      status: "pending",
+      createdAt: now,
+      updatedAt: now
+    }
+  });
+});
+
+app.get("/api/admin/requests", requireAdmin, async (request, response) => {
+  const requests = await db.all(`
+    SELECT media_requests.id, media_requests.title,
+      media_requests.media_type AS mediaType, media_requests.note,
+      media_requests.status, media_requests.created_at AS createdAt,
+      media_requests.updated_at AS updatedAt, users.email AS requesterEmail
+    FROM media_requests
+    JOIN users ON users.id = media_requests.user_id
+    ORDER BY CASE media_requests.status WHEN 'pending' THEN 0 ELSE 1 END,
+      media_requests.created_at DESC, media_requests.id DESC
+    LIMIT 200
+  `);
+  response.json({ requests });
+});
+
+app.patch("/api/admin/requests/:id/status", requireAdmin, async (request, response) => {
+  const id = Number(request.params.id);
+  const status = request.body?.status;
+  if (!Number.isSafeInteger(id) || id < 1 ||
+      !["pending", "approved", "rejected", "available"].includes(status)) {
+    return response.status(400).json({
+      code: "invalid_media_request_status",
+      message: "Érvénytelen kérésazonosító vagy állapot."
+    });
+  }
+
+  const updatedAt = new Date().toISOString();
+  const result = await db.run(
+    "UPDATE media_requests SET status = ?, updated_at = ? WHERE id = ?",
+    [status, updatedAt, id]
+  );
+  if (!result.changes) {
+    return response.status(404).json({ code: "media_request_not_found", message: "A kérés nem található." });
+  }
+  response.json({ request: { id, status, updatedAt } });
+});
+
+app.get("/api/admin/stats", requireAdmin, async (request, response) => {
+  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const stats = await db.get(`
+    SELECT
+      COUNT(*) AS totalUsers,
+      SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END) AS totalAdmins,
+      SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS newUsers
+    FROM users
+  `, [sevenDaysAgo]);
+  response.json(stats);
+});
+
+app.get("/api/admin/users", requireAdmin, async (request, response) => {
+  const users = await db.all("SELECT id, email, role, created_at FROM users ORDER BY id DESC");
+  response.json({ users: users.map(publicUser) });
+});
+
+app.post("/api/admin/catalog", requireAdmin, async (request, response) => {
+  const body = request.body || {};
+  const mediaType = body.mediaType;
+  const tmdbId = Number(body.tmdbId);
+  const record = body.record;
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
+      !record || typeof record.title !== "string" || !record.title.trim() ||
+      record.title.length > 300 || /[\u0000-\u001f\u007f]/.test(record.title)) {
+    return response.status(400).json({
+      code: "invalid_catalog_title",
+      message: "Érvényes film- vagy sorozatadat szükséges a közös katalógusba mentéshez."
+    });
+  }
+
+  const title = normalizeCatalogRecord(record, mediaType, tmdbId);
+  const addedAt = new Date().toISOString();
+  const upsert = db.driver === "mysql"
+    ? `INSERT INTO catalog_titles (media_type, tmdb_id, title, record_json, added_at, added_by)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE title = VALUES(title), record_json = VALUES(record_json)`
+    : `INSERT INTO catalog_titles (media_type, tmdb_id, title, record_json, added_at, added_by)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(media_type, tmdb_id) DO UPDATE SET
+         title = excluded.title, record_json = excluded.record_json`;
+  await db.run(upsert, [
+    mediaType, tmdbId, title.title, JSON.stringify(title), addedAt, request.user.id
+  ]);
+  response.status(201).json({ title });
+});
+
+app.post("/api/admin/catalog/merge", requireAdmin, async (request, response, next) => {
+  const body = request.body || {};
+  const mediaType = body.mediaType;
+  const sourceMediaType = body.sourceMediaType || mediaType;
+  const targetMediaType = body.targetMediaType || mediaType;
+  const targetTmdbId = Number(body.targetTmdbId);
+  const sourceTmdbId = Number(body.sourceTmdbId);
+  const crossType = sourceMediaType !== targetMediaType;
+  const hasSeasonNumber = body.seasonNumber !== undefined;
+  const hasEpisodeNumber = body.episodeNumber !== undefined;
+  const hasEpisodeCoordinates = hasSeasonNumber && hasEpisodeNumber;
+  const crossTypeEpisode = crossType && hasEpisodeCoordinates;
+  const crossTypeSeriesTitle = crossType && !hasSeasonNumber && !hasEpisodeNumber;
+  const seasonNumber = Number(body.seasonNumber);
+  const episodeNumber = Number(body.episodeNumber);
+  if (!["movie", "tv"].includes(sourceMediaType) ||
+      !["movie", "tv"].includes(targetMediaType) ||
+      !Number.isSafeInteger(targetTmdbId) || targetTmdbId < 1 ||
+      !Number.isSafeInteger(sourceTmdbId) || sourceTmdbId < 1 ||
+      (sourceMediaType === targetMediaType && targetTmdbId === sourceTmdbId) ||
+      (crossType && (sourceMediaType !== "movie" || targetMediaType !== "tv")) ||
+      (crossType && hasSeasonNumber !== hasEpisodeNumber) ||
+      (crossTypeEpisode && hasEpisodeCoordinates && (
+        sourceMediaType !== "movie" || targetMediaType !== "tv" ||
+        !Number.isSafeInteger(seasonNumber) || seasonNumber < 0 || seasonNumber > 1000 ||
+        !Number.isSafeInteger(episodeNumber) || episodeNumber < 1 || episodeNumber > 10000
+      ))) {
+    return response.status(400).json({
+      code: "invalid_catalog_merge",
+      message: "Két különböző, összevonható adatlapot válassz ki."
+    });
+  }
+
+  try {
+    const sourceExists = await db.get(
+      "SELECT record_json FROM catalog_titles WHERE media_type = ? AND tmdb_id = ?",
+      [sourceMediaType, sourceTmdbId]
+    );
+    if (!sourceExists) {
+      return response.status(404).json({
+        code: "catalog_title_not_found",
+        message: "A beolvasztandó adatlap már nem található."
+      });
+    }
+    if (crossTypeEpisode && hasEpisodeCoordinates) {
+      const sourceRecord = JSON.parse(sourceExists.record_json);
+      const parsedEpisode = parseVideaTitle(sourceRecord.title);
+      const namedEpisode = parseCatalogSeriesEpisodeTitle(sourceRecord.title);
+      const namedEpisodeMatches = namedEpisode &&
+        normalizedCatalogTitle(typeof body.episodeTitle === "string" ? body.episodeTitle : "") ===
+          normalizedCatalogTitle(namedEpisode.episodeTitle) &&
+        (!namedEpisode.hasExplicitCoordinates ||
+          (namedEpisode.seasonNumber === seasonNumber &&
+           namedEpisode.episodeNumber === episodeNumber));
+      const numberedEpisodeMatches = parsedEpisode?.mediaType === "tv" &&
+        parsedEpisode.seasonNumber === seasonNumber &&
+        parsedEpisode.episodeNumber === episodeNumber;
+      if (sourceRecord.isCustom !== true || (!numberedEpisodeMatches && !namedEpisodeMatches)) {
+        return response.status(400).json({
+          code: "invalid_catalog_episode_merge",
+          message: "Eltérő típusú adatlap csak felismert, egyértelmű sorozatepizódként vonható össze."
+        });
+      }
+    } else if (crossTypeSeriesTitle) {
+      const sourceRecord = JSON.parse(sourceExists.record_json);
+      if (sourceRecord.isCustom !== true) {
+        return response.status(400).json({
+          code: "invalid_catalog_series_merge",
+          message: "Eltérő típusú adatlap csak saját, egyértelmű sorozatcímhez tartozó videóként vonható össze."
+        });
+      }
+    }
+
+    let tmdbTargetRecord = null;
+    const targetExists = await db.get(
+      "SELECT record_json FROM catalog_titles WHERE media_type = ? AND tmdb_id = ?",
+      [targetMediaType, targetTmdbId]
+    );
+    const existingTargetRecord = targetExists ? JSON.parse(targetExists.record_json) : null;
+    const targetNeedsArtwork = existingTargetRecord &&
+      !existingTargetRecord.posterPath && !existingTargetRecord.backdropPath;
+    if (!targetExists || targetNeedsArtwork) {
+      const details = await requestTmdb(`${targetMediaType}/${targetTmdbId}`);
+      let posterPath = details.poster_path || "";
+      let backdropPath = details.backdrop_path || "";
+      if (!posterPath && !backdropPath) {
+        const artwork = await requestArtwork(targetMediaType, targetTmdbId);
+        posterPath = artwork.posterPath || "";
+        backdropPath = artwork.backdropPath || "";
+      }
+      const releaseDate = details.release_date || details.first_air_date || "";
+      tmdbTargetRecord = normalizeCatalogRecord({
+        title: details.title || details.name || "",
+        year: /^\d{4}/.test(releaseDate) ? releaseDate.slice(0, 4) : "",
+        genres: (details.genres || []).map((item) => item.name).filter(Boolean),
+        rating: Number.isFinite(Number(details.vote_average)) && Number(details.vote_average) > 0
+          ? Number(details.vote_average).toFixed(1).replace(".", ",") : "—",
+        description: details.overview || "",
+        posterPath,
+        backdropPath,
+        seasons: targetMediaType === "tv" ? (details.seasons || []).map((season) => ({
+          name: season.name || "",
+          seasonNumber: season.season_number,
+          episodeCount: season.episode_count || 0,
+          airDate: season.air_date || "",
+          posterPath: season.poster_path || "",
+          episodes: []
+        })) : []
+      }, targetMediaType, targetTmdbId);
+      if (!tmdbTargetRecord.posterPath && !tmdbTargetRecord.backdropPath) {
+        return response.status(400).json({
+          code: "catalog_merge_target_requires_artwork",
+          message: "A TMDB-adatlapon nem található poszter vagy háttérkép."
+        });
+      }
+    }
+    if (crossTypeSeriesTitle) {
+      const sourceRecord = JSON.parse(sourceExists.record_json);
+      const targetTitle = existingTargetRecord?.title || tmdbTargetRecord?.title || "";
+      if (!isCatalogSeriesTitlePrefix(sourceRecord.title, targetTitle)) {
+        return response.status(400).json({
+          code: "invalid_catalog_series_merge",
+          message: "A forrás címének meg kell egyeznie a sorozat címével, vagy azzal kell kezdődnie."
+        });
+      }
+    }
+    if (crossTypeEpisode) {
+      const sourceRecord = JSON.parse(sourceExists.record_json);
+      const namedEpisode = parseCatalogSeriesEpisodeTitle(sourceRecord.title);
+      if (namedEpisode) {
+        const targetTitle = existingTargetRecord?.title || tmdbTargetRecord?.title || "";
+        if (!isCatalogSeriesTitlePrefix(namedEpisode.seriesTitle, targetTitle)) {
+          return response.status(400).json({
+            code: "invalid_catalog_episode_merge",
+            message: "A videóban szereplő sorozatcím nem egyezik a megmaradó sorozattal."
+          });
+        }
+      }
+    }
+
+    const result = await db.transaction(async (transaction) => {
+      const lock = db.driver === "mysql" ? " FOR UPDATE" : "";
+      let titles = await transaction.all(`
+        SELECT media_type, tmdb_id, title, record_json
+        FROM catalog_titles
+        WHERE (media_type = ? AND tmdb_id = ?) OR (media_type = ? AND tmdb_id = ?)${lock}
+      `, [targetMediaType, targetTmdbId, sourceMediaType, sourceTmdbId]);
+      let target = titles.find((row) =>
+        row.media_type === targetMediaType && Number(row.tmdb_id) === targetTmdbId);
+      const source = titles.find((row) =>
+        row.media_type === sourceMediaType && Number(row.tmdb_id) === sourceTmdbId);
+      if (!source) return { error: "catalog_title_not_found" };
+      if (!target && tmdbTargetRecord) {
+        const addedAt = new Date().toISOString();
+        const insert = db.driver === "mysql"
+          ? `INSERT INTO catalog_titles (media_type, tmdb_id, title, record_json, added_at, added_by)
+             VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE tmdb_id = VALUES(tmdb_id)`
+          : `INSERT INTO catalog_titles (media_type, tmdb_id, title, record_json, added_at, added_by)
+             VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(media_type, tmdb_id) DO NOTHING`;
+        await transaction.run(insert, [
+          targetMediaType, targetTmdbId, tmdbTargetRecord.title,
+          JSON.stringify(tmdbTargetRecord), addedAt, request.user.id
+        ]);
+        titles = await transaction.all(`
+          SELECT media_type, tmdb_id, title, record_json
+          FROM catalog_titles
+          WHERE (media_type = ? AND tmdb_id = ?) OR (media_type = ? AND tmdb_id = ?)${lock}
+        `, [targetMediaType, targetTmdbId, sourceMediaType, sourceTmdbId]);
+        target = titles.find((row) =>
+          row.media_type === targetMediaType && Number(row.tmdb_id) === targetTmdbId);
+      }
+      if (!target) return { error: "catalog_title_not_found" };
+
+      let targetRecord = normalizeCatalogRecord(
+        JSON.parse(target.record_json), targetMediaType, targetTmdbId
+      );
+      const sourceRecord = normalizeCatalogRecord(
+        JSON.parse(source.record_json), sourceMediaType, sourceTmdbId
+      );
+      if (tmdbTargetRecord) {
+        targetRecord = mergeCatalogRecords(targetRecord, tmdbTargetRecord, targetMediaType, targetTmdbId);
+      }
+      if (!targetRecord.posterPath && !targetRecord.backdropPath) {
+        return { error: "catalog_merge_target_requires_artwork" };
+      }
+      if (crossTypeSeriesTitle &&
+          !isCatalogSeriesTitlePrefix(sourceRecord.title, targetRecord.title)) {
+        return { error: "invalid_catalog_series_merge" };
+      }
+      const sourceNamedEpisode = crossTypeEpisode
+        ? parseCatalogSeriesEpisodeTitle(sourceRecord.title) : null;
+      const sourceRecordForMerge = crossTypeEpisode ? {
+        ...sourceRecord,
+        seasons: mergeCatalogRecordSeasons(sourceRecord.seasons, [{
+          name: seasonNumber === 0 ? "Különkiadások" : `${seasonNumber}. évad`,
+          seasonNumber,
+          episodeCount: 1,
+          episodes: [{
+            episodeNumber,
+            name: sourceNamedEpisode?.episodeTitle || `${episodeNumber}. rész`
+          }]
+        }])
+      } : sourceRecord;
+      const mergedRecord = mergeCatalogRecords(
+        targetRecord, sourceRecordForMerge, targetMediaType, targetTmdbId
+      );
+      const sourceSeasonCount = sourceRecordForMerge.seasons?.length || 0;
+      const sourceEpisodeCount = (sourceRecordForMerge.seasons || []).reduce(
+        (count, season) => count + (season.episodes?.length || 0), 0
+      );
+      const targetSeasonCount = targetRecord.seasons?.length || 0;
+      const targetEpisodeCount = (targetRecord.seasons || []).reduce(
+        (count, season) => count + (season.episodes?.length || 0), 0
+      );
+      const counts = {
+        linksMoved: 0,
+        duplicateLinksRemoved: 0,
+        favoritesMerged: 0,
+        watchProgressMerged: 0,
+        watchedEpisodesMerged: 0,
+        activePlaybacksUpdated: 0,
+        deviceCommandsUpdated: 0
+      };
+
+      const sourceLinks = await transaction.all(
+        "SELECT id, url_hash, season_number, episode_number FROM media_links WHERE media_type = ? AND tmdb_id = ?",
+        [sourceMediaType, sourceTmdbId]
+      );
+      for (const link of sourceLinks) {
+        const duplicate = await transaction.get(
+          "SELECT id FROM media_links WHERE media_type = ? AND tmdb_id = ? AND url_hash = ?",
+          [targetMediaType, targetTmdbId, link.url_hash]
+        );
+        if (duplicate) {
+          if (crossTypeEpisode) {
+            await transaction.run(
+              "UPDATE media_links SET season_number = ?, episode_number = ?, title = ? WHERE id = ?",
+              [seasonNumber, episodeNumber, mergedRecord.title, duplicate.id]
+            );
+          } else if (crossTypeSeriesTitle) {
+            await transaction.run(
+              "UPDATE media_links SET season_number = NULL, episode_number = NULL, title = ? WHERE id = ?",
+              [mergedRecord.title, duplicate.id]
+            );
+          }
+          await transaction.run("DELETE FROM media_links WHERE id = ?", [link.id]);
+          counts.duplicateLinksRemoved++;
+        } else {
+          await transaction.run(
+            `UPDATE media_links
+             SET media_type = ?, tmdb_id = ?, title = ?, season_number = ?, episode_number = ?
+             WHERE id = ?`,
+            [
+              targetMediaType, targetTmdbId, mergedRecord.title,
+              crossTypeEpisode ? seasonNumber : crossTypeSeriesTitle ? null : link.season_number,
+              crossTypeEpisode ? episodeNumber : crossTypeSeriesTitle ? null : link.episode_number,
+              link.id
+            ]
+          );
+          counts.linksMoved++;
+        }
+      }
+
+      const sourceFavorites = await transaction.all(`
+        SELECT user_id, record_json, saved_at
+        FROM favorites
+        WHERE media_type = ? AND tmdb_id = ?
+      `, [sourceMediaType, sourceTmdbId]);
+      for (const favorite of sourceFavorites) {
+        const existing = await transaction.get(`
+          SELECT record_json, saved_at
+          FROM favorites
+          WHERE user_id = ? AND media_type = ? AND tmdb_id = ?
+        `, [favorite.user_id, targetMediaType, targetTmdbId]);
+        const sourceFavoriteRecord = JSON.parse(favorite.record_json);
+        if (!existing) {
+          await transaction.run(`
+            UPDATE favorites
+            SET media_type = ?, tmdb_id = ?, record_json = ?
+            WHERE user_id = ? AND media_type = ? AND tmdb_id = ?
+          `, [
+            targetMediaType, targetTmdbId, JSON.stringify({
+              ...mergedRecord,
+              listStatus: sourceFavoriteRecord.listStatus || "want-to-watch"
+            }), favorite.user_id, sourceMediaType, sourceTmdbId
+          ]);
+        } else {
+          const targetFavoriteRecord = JSON.parse(existing.record_json);
+          await transaction.run(`
+            UPDATE favorites SET record_json = ?, saved_at = ?
+            WHERE user_id = ? AND media_type = ? AND tmdb_id = ?
+          `, [
+            JSON.stringify({
+              ...mergedRecord,
+              listStatus: mergedFavoriteStatus(targetFavoriteRecord, sourceFavoriteRecord)
+            }),
+            laterTimestamp(existing.saved_at, favorite.saved_at),
+            favorite.user_id, targetMediaType, targetTmdbId
+          ]);
+          await transaction.run(
+            "DELETE FROM favorites WHERE user_id = ? AND media_type = ? AND tmdb_id = ?",
+            [favorite.user_id, sourceMediaType, sourceTmdbId]
+          );
+        }
+        counts.favoritesMerged++;
+      }
+
+      const sourceProgressRows = await transaction.all(`
+        SELECT user_id, season_number, episode_number, position_seconds, updated_at
+        FROM watch_progress
+        WHERE media_type = ? AND tmdb_id = ?
+      `, [sourceMediaType, sourceTmdbId]);
+      for (const progress of sourceProgressRows) {
+        const existing = await transaction.get(`
+          SELECT season_number, episode_number, position_seconds, updated_at
+          FROM watch_progress
+          WHERE user_id = ? AND media_type = ? AND tmdb_id = ?
+        `, [progress.user_id, targetMediaType, targetTmdbId]);
+        if (!existing) {
+          await transaction.run(`
+            UPDATE watch_progress
+            SET media_type = ?, tmdb_id = ?, title = ?, season_number = ?, episode_number = ?, record_json = ?
+            WHERE user_id = ? AND media_type = ? AND tmdb_id = ?
+          `, [
+            targetMediaType, targetTmdbId, mergedRecord.title,
+            crossTypeEpisode ? seasonNumber
+              : crossTypeSeriesTitle ? null : progress.season_number,
+            crossTypeEpisode ? episodeNumber
+              : crossTypeSeriesTitle ? null : progress.episode_number,
+            JSON.stringify(mergedRecord), progress.user_id, sourceMediaType, sourceTmdbId
+          ]);
+        } else {
+          const newest = timestampIsLater(progress.updated_at, existing.updated_at) ? progress : existing;
+          const sourceProgressIsNewer = timestampIsLater(progress.updated_at, existing.updated_at);
+          await transaction.run(`
+            UPDATE watch_progress
+            SET title = ?, season_number = ?, episode_number = ?, position_seconds = ?,
+                record_json = ?, updated_at = ?
+            WHERE user_id = ? AND media_type = ? AND tmdb_id = ?
+          `, [
+            mergedRecord.title,
+            crossTypeEpisode && sourceProgressIsNewer ? seasonNumber
+              : crossTypeSeriesTitle && sourceProgressIsNewer ? null : newest.season_number,
+            crossTypeEpisode && sourceProgressIsNewer ? episodeNumber
+              : crossTypeSeriesTitle && sourceProgressIsNewer ? null : newest.episode_number,
+            newest.position_seconds, JSON.stringify(mergedRecord), newest.updated_at,
+            progress.user_id, targetMediaType, targetTmdbId
+          ]);
+          await transaction.run(
+            "DELETE FROM watch_progress WHERE user_id = ? AND media_type = ? AND tmdb_id = ?",
+            [progress.user_id, sourceMediaType, sourceTmdbId]
+          );
+        }
+        counts.watchProgressMerged++;
+      }
+
+      const sourceEpisodes = sourceMediaType === "tv" ? await transaction.all(`
+        SELECT user_id, season_number, episode_number, watched_at
+        FROM watched_episodes
+        WHERE media_type = 'tv' AND tmdb_id = ?
+      `, [sourceTmdbId]) : [];
+      for (const episode of sourceEpisodes) {
+        const existing = await transaction.get(`
+          SELECT watched_at FROM watched_episodes
+          WHERE user_id = ? AND media_type = 'tv' AND tmdb_id = ?
+            AND season_number = ? AND episode_number = ?
+        `, [episode.user_id, targetTmdbId, episode.season_number, episode.episode_number]);
+        if (existing) {
+          await transaction.run(`
+            UPDATE watched_episodes SET watched_at = ?
+            WHERE user_id = ? AND media_type = 'tv' AND tmdb_id = ?
+              AND season_number = ? AND episode_number = ?
+          `, [
+            laterTimestamp(existing.watched_at, episode.watched_at),
+            episode.user_id, targetTmdbId, episode.season_number, episode.episode_number
+          ]);
+        } else {
+          await transaction.run(`
+            INSERT INTO watched_episodes
+              (user_id, media_type, tmdb_id, season_number, episode_number, watched_at)
+            VALUES (?, 'tv', ?, ?, ?, ?)
+          `, [
+            episode.user_id, targetTmdbId, episode.season_number,
+            episode.episode_number, episode.watched_at
+          ]);
+        }
+        await transaction.run(`
+          DELETE FROM watched_episodes
+          WHERE user_id = ? AND media_type = 'tv' AND tmdb_id = ?
+            AND season_number = ? AND episode_number = ?
+        `, [episode.user_id, sourceTmdbId, episode.season_number, episode.episode_number]);
+        counts.watchedEpisodesMerged++;
+      }
+
+      const playbackUpdate = await transaction.run(
+        "UPDATE active_playbacks SET media_type = ?, tmdb_id = ? WHERE media_type = ? AND tmdb_id = ?",
+        [targetMediaType, targetTmdbId, sourceMediaType, sourceTmdbId]
+      );
+      counts.activePlaybacksUpdated = playbackUpdate.changes;
+
+      const now = Date.now();
+      const queuedCommands = await transaction.all(
+        "SELECT id, command_json FROM device_commands WHERE expires_at > ?",
+        [now]
+      );
+      for (const queued of queuedCommands) {
+        const command = JSON.parse(queued.command_json);
+        if (command.mediaType === sourceMediaType && Number(command.tmdbId) === sourceTmdbId) {
+          command.mediaType = targetMediaType;
+          command.tmdbId = targetTmdbId;
+          if (crossTypeEpisode) {
+            command.type = "play-episode";
+            command.seasonNumber = seasonNumber;
+            command.episodeNumber = episodeNumber;
+          } else if (crossTypeSeriesTitle) {
+            command.type = "open-title";
+            delete command.seasonNumber;
+            delete command.episodeNumber;
+          }
+          await transaction.run(
+            "UPDATE device_commands SET command_json = ? WHERE id = ?",
+            [JSON.stringify(command), queued.id]
+          );
+          counts.deviceCommandsUpdated++;
+        }
+      }
+
+      await transaction.run(`
+        UPDATE catalog_titles SET title = ?, record_json = ?
+        WHERE media_type = ? AND tmdb_id = ?
+      `, [mergedRecord.title, JSON.stringify(mergedRecord), targetMediaType, targetTmdbId]);
+      await transaction.run(
+        "DELETE FROM catalog_titles WHERE media_type = ? AND tmdb_id = ?",
+        [sourceMediaType, sourceTmdbId]
+      );
+      return {
+        title: mergedRecord,
+        counts,
+        targetSeasonCount,
+        targetEpisodeCount,
+        sourceSeasonCount,
+        sourceEpisodeCount
+      };
+    });
+
+    if (result.error === "catalog_title_not_found") {
+      return response.status(404).json({
+        code: result.error,
+        message: "A megtartandó vagy az összeolvasztandó adatlap már nem található."
+      });
+    }
+    if (result.error === "catalog_merge_target_requires_artwork") {
+      return response.status(400).json({
+        code: result.error,
+        message: "A megmaradó adatlapnak poszterrel vagy háttérképpel kell rendelkeznie."
+      });
+    }
+    if (result.error === "invalid_catalog_series_merge") {
+      return response.status(400).json({
+        code: result.error,
+        message: "A forrás címének a megmaradó sorozat címével kell kezdődnie."
+      });
+    }
+    logServerEvent("info", "catalog_titles_merged", {
+      mediaType: targetMediaType,
+      sourceMediaType,
+      targetMediaType,
+      targetTmdbId,
+      sourceTmdbId,
+      targetSeasonCount: result.targetSeasonCount,
+      targetEpisodeCount: result.targetEpisodeCount,
+      sourceSeasonCount: result.sourceSeasonCount,
+      sourceEpisodeCount: result.sourceEpisodeCount,
+      mergedSeasonCount: result.title.seasons.length,
+      mergedEpisodeCount: result.title.seasons.reduce(
+        (count, season) => count + season.episodes.length, 0
+      ),
+      ...result.counts
+    });
+    response.json({ title: result.title, counts: result.counts });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/admin/catalog/custom", requireAdmin, async (request, response) => {
+  const body = request.body || {};
+  const mediaType = body.mediaType;
+  const record = body.record;
+  if (!["movie", "tv"].includes(mediaType) ||
+      !record || typeof record.title !== "string" || !record.title.trim() ||
+      record.title.length > 300 || /[\u0000-\u001f\u007f]/.test(record.title)) {
+    return response.status(400).json({
+      code: "invalid_custom_catalog_title",
+      message: "Adj meg egy érvényes saját film- vagy sorozatcímet."
+    });
+  }
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const tmdbId = 8_000_000_000_000_000 + crypto.randomBytes(6).readUIntBE(0, 6);
+    const exists = await db.get(
+      "SELECT 1 FROM catalog_titles WHERE media_type = ? AND tmdb_id = ?",
+      [mediaType, tmdbId]
+    );
+    if (exists) continue;
+    const title = normalizeCatalogRecord({ ...record, isCustom: true }, mediaType, tmdbId);
+    try {
+      await db.run(`
+        INSERT INTO catalog_titles (media_type, tmdb_id, title, record_json, added_at, added_by)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `, [
+        mediaType, tmdbId, title.title, JSON.stringify(title),
+        new Date().toISOString(), request.user.id
+      ]);
+      response.status(201).json({ title });
+      return;
+    } catch (error) {
+      if (error.code !== "SQLITE_CONSTRAINT_PRIMARYKEY" &&
+          error.code !== "SQLITE_CONSTRAINT_UNIQUE" &&
+          error.code !== "ER_DUP_ENTRY") throw error;
+    }
+  }
+  response.status(503).json({
+    code: "custom_catalog_id_unavailable",
+    message: "Nem sikerült egyedi azonosítót létrehozni. Próbáld újra."
+  });
+});
+
+app.post("/api/admin/videa/import", requireAdmin, videaImportRateLimit, async (request, response, next) => {
+  const channelUrl = normalizeVideaChannelUrl(request.body?.channelUrl);
+  const startPage = request.body?.startPage === undefined ? 1 : Number(request.body.startPage);
+  const requestId = response.locals.requestId;
+  if (!channelUrl || !Number.isSafeInteger(startPage) || startPage < 1 || startPage > 10000) {
+    return response.status(400).json({
+      code: "invalid_videa_channel",
+      message: "Adj meg egy nyilvános HTTPS Videa-csatornalinket és érvényes kezdő oldalszámot."
+    });
+  }
+  const channel = new URL(channelUrl).pathname;
+  logServerEvent("info", "videa_import_started", { requestId, channel, startPage });
+  try {
+    const result = await importVideaChannel(channelUrl, request.user.id, startPage, requestId);
+    logServerEvent(result.failed ? "warn" : "info", "videa_import_completed", {
+      requestId,
+      channel,
+      pagesRead: result.pagesRead,
+      videosFound: result.videosFound,
+      titlesCreated: result.titlesCreated,
+      imported: result.imported,
+      duplicates: result.duplicates,
+      failed: result.failed,
+      truncated: result.truncated,
+      nextPage: result.nextPage
+    });
+    response.json(result);
+  } catch (error) {
+    logServerEvent(error.code === "videa_upstream" ? "warn" : "error", "videa_import_failed", {
+      requestId,
+      channel,
+      startPage,
+      errorCode: error.code || "internal_error"
+    });
+    if (error.code === "videa_upstream") {
+      return response.status(502).json({ code: error.code, message: error.message });
+    }
+    next(error);
+  }
+});
+
+app.get("/api/admin/video-links", requireAdmin, async (request, response) => {
+  const mediaType = request.query.mediaType;
+  const tmdbId = Number(request.query.tmdbId);
+  const hasSeason = request.query.seasonNumber !== undefined;
+  const hasEpisode = request.query.episodeNumber !== undefined;
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1) {
+    return response.status(400).json({ code: "invalid_title", message: "Válassz egy érvényes filmet vagy sorozatot." });
+  }
+  if (hasSeason !== hasEpisode) {
+    return response.status(400).json({ code: "invalid_episode", message: "Az évad és epizódszám együtt szükséges." });
+  }
+  let links;
+  if (hasSeason) {
+    const seasonNumber = Number(request.query.seasonNumber);
+    const episodeNumber = Number(request.query.episodeNumber);
+    if (mediaType !== "tv" || !Number.isSafeInteger(seasonNumber) || seasonNumber < 0 ||
+        !Number.isSafeInteger(episodeNumber) || episodeNumber < 1) {
+      return response.status(400).json({ code: "invalid_episode", message: "Érvénytelen évad- vagy epizódszám." });
+    }
+    links = await db.all(`
+      SELECT id, label, player_type, url, season_number, episode_number, created_at
+      FROM media_links
+      WHERE media_type = ? AND tmdb_id = ? AND season_number = ? AND episode_number = ?
+      ORDER BY id DESC
+    `, [mediaType, tmdbId, seasonNumber, episodeNumber]);
+  } else {
+    links = await db.all(`
+      SELECT id, label, player_type, url, season_number, episode_number, created_at
+      FROM media_links
+      WHERE media_type = ? AND tmdb_id = ?
+      ORDER BY id DESC
+    `, [mediaType, tmdbId]);
+  }
+  response.json({ links });
+});
+
+app.post("/api/admin/video-links", requireAdmin, async (request, response, next) => {
+  const body = request.body || {};
+  const mediaType = body.mediaType;
+  const tmdbId = Number(body.tmdbId);
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  const label = typeof body.label === "string" && body.label.trim() ? body.label.trim() : "Lejátszás";
+  const hasSeason = body.seasonNumber !== undefined && body.seasonNumber !== null;
+  const hasEpisode = body.episodeNumber !== undefined && body.episodeNumber !== null;
+  const seasonNumber = hasSeason ? Number(body.seasonNumber) : null;
+  const episodeNumber = hasEpisode ? Number(body.episodeNumber) : null;
+  const source = parseVideoSource(body.url);
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
+      !title || title.length > 300 || label.length > 100 || !source || hasSeason !== hasEpisode ||
+      (hasSeason && (mediaType !== "tv" || !Number.isSafeInteger(seasonNumber) || seasonNumber < 0 ||
+        !Number.isSafeInteger(episodeNumber) || episodeNumber < 1 || source.playerType !== "iframe" ||
+        isSameOriginSource(request, source.url)))) {
+    return response.status(400).json({
+      code: "invalid_video_link",
+      message: "Adj meg címet és HTTPS-linket; epizódforráshoz sorozat, évad, epizód és beágyazható weboldal-link szükséges."
+    });
+  }
+
+  const hashInput = hasSeason ? `${source.url}\0${seasonNumber}\0${episodeNumber}` : source.url;
+  const urlHash = crypto.createHash("sha256").update(hashInput).digest("hex");
+  try {
+    const result = await db.run(`
+      INSERT INTO media_links
+        (media_type, tmdb_id, season_number, episode_number, title, label, url, player_type, url_hash, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [
+      mediaType, tmdbId, seasonNumber, episodeNumber, title, label, source.url, source.playerType,
+      urlHash, new Date().toISOString(), request.user.id
+    ]);
+    response.status(201).json({
+      link: {
+        id: result.insertId,
+        mediaType,
+        tmdbId,
+        seasonNumber,
+        episodeNumber,
+        title,
+        label,
+        url: source.url,
+        playerType: source.playerType
+      }
+    });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE" || error.code === "ER_DUP_ENTRY") {
+      return response.status(409).json({ code: "duplicate_video_link", message: "Ez a videólink már hozzá van adva ehhez a címhez." });
+    }
+    next(error);
+  }
+});
+
+app.patch("/api/admin/video-links/:id", requireAdmin, async (request, response, next) => {
+  const id = Number(request.params.id);
+  const body = request.body || {};
+  const source = parseVideoSource(body.url);
+  const label = typeof body.label === "string" && body.label.trim() ? body.label.trim() : "Lejátszás";
+  if (!Number.isSafeInteger(id) || id < 1 || !source || label.length > 100) {
+    return response.status(400).json({ code: "invalid_video_link", message: "Adj meg egy érvényes HTTPS-linket és legfeljebb 100 karakteres nevet." });
+  }
+
+  try {
+    const existing = await db.get(
+      "SELECT media_type, tmdb_id, season_number, episode_number FROM media_links WHERE id = ?",
+      [id]
+    );
+    if (!existing) return response.status(404).json({ code: "video_link_not_found", message: "A videólink nem található." });
+    if (existing.episode_number !== null &&
+        (source.playerType !== "iframe" || isSameOriginSource(request, source.url))) {
+      return response.status(400).json({ code: "invalid_episode_source", message: "Epizódhoz beágyazható HTTPS-weboldal linkje szükséges." });
+    }
+    const hashInput = existing.season_number === null
+      ? source.url
+      : `${source.url}\0${existing.season_number}\0${existing.episode_number}`;
+    const urlHash = crypto.createHash("sha256").update(hashInput).digest("hex");
+    await db.run(
+      "UPDATE media_links SET url = ?, player_type = ?, label = ?, url_hash = ? WHERE id = ?",
+      [source.url, source.playerType, label, urlHash, id]
+    );
+    response.json({ ok: true });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE" || error.code === "ER_DUP_ENTRY") {
+      return response.status(409).json({ code: "duplicate_video_link", message: "Ez a link már hozzá van adva ehhez a címhez vagy epizódhoz." });
+    }
+    next(error);
+  }
+});
+
+app.delete("/api/admin/video-links/:id", requireAdmin, async (request, response) => {
+  const id = Number(request.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return response.status(400).json({ code: "invalid_video_link", message: "Érvénytelen videólink-azonosító." });
+  }
+  const result = await db.run("DELETE FROM media_links WHERE id = ?", [id]);
+  if (!result.changes) {
+    return response.status(404).json({ code: "video_link_not_found", message: "A videólink nem található." });
+  }
+  response.json({ ok: true });
+});
+
+app.patch("/api/admin/users/:id/role", requireAdmin, async (request, response) => {
+  const id = Number(request.params.id);
+  const role = request.body?.role;
+  if (!Number.isSafeInteger(id) || id < 1 || !["user", "admin"].includes(role)) {
+    return response.status(400).json({ code: "invalid_role", message: "Érvénytelen felhasználó vagy jogosultság." });
+  }
+
+  const result = await db.transaction(async (transaction) => {
+    const target = await transaction.get("SELECT id, email, role, created_at FROM users WHERE id = ?", [id]);
+    if (!target) return { error: "not_found" };
+    if (target.id === request.user.id && role !== "admin") return { error: "self_demotion" };
+    if (target.role === "admin" && role !== "admin") {
+      const { count } = await transaction.get("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'");
+      if (Number(count) < 2) return { error: "last_admin" };
+    }
+    await transaction.run("UPDATE users SET role = ? WHERE id = ?", [role, id]);
+    return { user: { ...publicUser(target), role } };
+  });
+  if (result.error === "not_found") return response.status(404).json({ code: "user_not_found", message: "A felhasználó nem található." });
+  if (result.error === "self_demotion" || result.error === "last_admin") {
+    return response.status(409).json({ code: result.error, message: "Az utolsó adminfiók jogosultsága nem vonható vissza." });
+  }
+  response.json({ user: result.user });
+});
+
+app.use("/api", (request, response) => {
+  const status = request.method === "GET" ? 404 : 405;
+  if (status === 405) response.set("Allow", "GET, POST, PATCH, DELETE");
+  response.status(status).json({
+    code: status === 404 ? "not_found" : "method_not_allowed",
+    message: status === 404 ? "Az API útvonal nem található." : "Ez a művelet nem támogatott."
+  });
+});
+
+app.get("/tv/", (request, response, next) => {
+  if (request.path === "/tv/") return response.redirect(308, "/tv");
+  next();
+});
+
+app.use((request, response, next) => {
+  const filename = STATIC_FILES.get(request.path);
+  if (!filename) return next();
+  const cacheControl = ["index.html", "app.js", "styles.css", "service-worker.js"].includes(filename)
+    ? "no-cache"
+    : "public, max-age=300";
+  response.set("Cache-Control", cacheControl);
+  response.sendFile(path.join(ROOT, filename), (error) => {
+    if (error) next(error);
+  });
+});
+
+app.use((request, response) => {
+  response.status(404).type("text/plain").send("Not found");
+});
+
+app.use((error, request, response, next) => {
+  if (response.headersSent) return next(error);
+  if (!error.status || error.status >= 500) {
+    logServerEvent("error", "request_failed", {
+      requestId: response.locals.requestId || null,
+      method: request.method,
+      path: request.path,
+      status: error.status || 500,
+      errorCode: error.code || "server_error",
+      errorName: error.name || "Error",
+      errorMessage: safeLogErrorMessage(error)
+    });
+  }
+  response.status(error.status || 500).json({
+    code: error.code || "server_error",
+    message: error.message || "Nem sikerült feldolgozni a kérést."
+  });
+});
+
+async function initializeAdmin() {
+  const email = (process.env.ADMIN_EMAIL || "kellacsati@gmail.com").trim().toLowerCase();
+  const password = process.env.ADMIN_PASSWORD || "";
+  const resetToken = process.env.ADMIN_PASSWORD_RESET_TOKEN || "";
+  if (!validEmail(email)) throw new Error("ADMIN_EMAIL must be a valid email address.");
+  if (!password) {
+    console.warn("Admin bootstrap is waiting for ADMIN_PASSWORD in .env.");
+    return;
+  }
+  if (password.length < 12 || password.length > 128) {
+    throw new Error("ADMIN_PASSWORD must contain between 12 and 128 characters.");
+  }
+
+  if (resetToken) {
+    if (resetToken.length < 32 || resetToken.length > 256) {
+      throw new Error("ADMIN_PASSWORD_RESET_TOKEN must contain between 32 and 256 characters.");
+    }
+    const resetTokenHash = hashSessionToken(resetToken);
+    const resetApplied = await db.transaction(async (transaction) => {
+      const usedToken = await transaction.get(
+        "SELECT token_hash FROM admin_password_resets WHERE token_hash = ?",
+        [resetTokenHash]
+      );
+      if (usedToken) return false;
+
+      const existing = await transaction.get("SELECT id FROM users WHERE email = ?", [email]);
+      const { salt, hash } = await passwordHash(password);
+      if (existing) {
+        await transaction.run(
+          "UPDATE users SET password_salt = ?, password_hash = ?, role = 'admin' WHERE id = ?",
+          [salt, hash, existing.id]
+        );
+        await transaction.run("DELETE FROM sessions WHERE user_id = ?", [existing.id]);
+      } else {
+        await transaction.run(`
+          INSERT INTO users (email, password_salt, password_hash, role, created_at)
+          VALUES (?, ?, ?, 'admin', ?)
+        `, [email, salt, hash, new Date().toISOString()]);
+      }
+      await transaction.run(
+        "INSERT INTO admin_password_resets (token_hash, created_at) VALUES (?, ?)",
+        [resetTokenHash, new Date().toISOString()]
+      );
+      return true;
+    });
+    logServerEvent("info", "admin_password_reset", { applied: resetApplied });
+    return;
+  }
+
+  const existing = await db.get("SELECT id, role FROM users WHERE email = ?", [email]);
+  if (existing) {
+    if (existing.role !== "admin") {
+      await db.run("UPDATE users SET role = 'admin' WHERE id = ?", [existing.id]);
+    }
+  } else {
+    const { salt, hash } = await passwordHash(password);
+    await db.run(`
+      INSERT INTO users (email, password_salt, password_hash, role, created_at)
+      VALUES (?, ?, ?, 'admin', ?)
+    `, [email, salt, hash, new Date().toISOString()]);
+  }
+  logServerEvent("info", "admin_account_configured", { created: !existing });
+}
+
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+  throw new Error("PORT must be a valid TCP port between 1 and 65535.");
+}
+
+db.initialize().then(initializeAdmin).then(() => {
+  app.listen(PORT, HOST, () => {
+    logServerEvent("info", "server_started", {
+      host: HOST,
+      port: PORT,
+      nodeVersion: process.version,
+      database: db.driver,
+      tmdbConfigured: Boolean(TMDB_ACCESS_TOKEN),
+      publicBaseUrlConfigured: Boolean(PUBLIC_BASE_URL)
+    });
+  });
+}).catch((error) => {
+  logServerEvent("error", "server_initialization_failed", {
+    errorCode: error.code || "initialization_error",
+    errorName: error.name || "Error",
+    errorMessage: safeLogErrorMessage(error)
+  });
+  db.close().catch((closeError) => {
+    logServerEvent("error", "database_close_failed", {
+      errorCode: closeError.code || "database_close_error",
+      errorName: closeError.name || "Error",
+      errorMessage: safeLogErrorMessage(closeError)
+    });
+  });
+  process.exitCode = 1;
+});

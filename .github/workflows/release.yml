@@ -1,0 +1,291 @@
+name: MovieX Connect Release
+
+"on":
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check release tag and project versions
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          root = Path("APP")
+          tag = os.environ["RELEASE_TAG"]
+          cargo_version = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
+          lock = tomllib.loads((root / "Cargo.lock").read_text())
+          lock_versions = [
+              item["version"] for item in lock["package"]
+              if item["name"] == "moviex-connect"
+          ]
+          tauri_version = json.loads((root / "tauri.conf.json").read_text())["version"]
+          if not re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?", tag):
+              raise SystemExit(f"Invalid release tag: {tag}")
+          expected = tag[1:]
+          if cargo_version != expected or tauri_version != expected or lock_versions != [expected]:
+              raise SystemExit(
+                  f"Tag {tag} must match Cargo.toml ({cargo_version}), "
+                  f"Cargo.lock ({lock_versions}), and tauri.conf.json ({tauri_version})."
+              )
+          print(f"Release version {expected} is consistent.")
+          PY
+
+      - name: Check Rust formatting and tests
+        run: |
+          cargo fmt --manifest-path APP/Cargo.toml -- --check
+          cargo test --manifest-path APP/Cargo.toml
+
+      - name: Check JavaScript and launcher tests
+        run: |
+          node --check app.js
+          node --check server.js
+          node --check APP/ui/launch.js
+          node --test APP/tests/launch.test.js
+
+  release-desktop:
+    name: Build ${{ matrix.platform }} installers
+    needs: validate
+    runs-on: ${{ matrix.platform }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - platform: windows-latest
+            rust-target: ""
+            args: "--bundles nsis,msi"
+          - platform: ubuntu-24.04
+            rust-target: ""
+            args: "--bundles appimage,deb,rpm"
+          - platform: macos-15
+            rust-target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin --bundles dmg"
+          - platform: macos-15
+            rust-target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin --bundles dmg"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libfuse2t64
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ startsWith(matrix.platform, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: APP -> APP/target
+
+      - name: Build and publish desktop installers
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: APP
+          tagName: ${{ github.ref_name }}
+          releaseName: "MovieX Connect ${{ github.ref_name }}"
+          releaseBody: |
+            MovieX Connect installers for Windows, macOS, and Linux.
+            Android and iOS packages are included when their signing secrets are configured.
+          releaseDraft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+          args: ${{ matrix.args }}
+
+  release-android:
+    name: Build signed Android and Android TV packages
+    needs:
+      - validate
+      - release-desktop
+    if: ${{ vars.MOVIEX_ANDROID_RELEASE == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK and NDK
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-37" \
+            "ndk;29.0.13846066"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.13846066" >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: APP -> APP/target
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Initialize Android project and enable Android TV
+        shell: pwsh
+        run: |
+          Set-Location APP
+          cargo tauri android init --ci
+          ./scripts/enable-android-tv.ps1
+
+      - name: Set Android release version
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          $propertiesPath = Join-Path $PWD "APP/gen/android/app/tauri.properties"
+          $version = $env:RELEASE_VERSION.Substring(1)
+          $properties = "tauri.android.versionCode=$env:VERSION_CODE`ntauri.android.versionName=$version`n"
+          [System.IO.File]::WriteAllText(
+            $propertiesPath,
+            $properties,
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+
+      - name: Configure Android release signing
+        shell: pwsh
+        env:
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: ./APP/scripts/configure-android-signing.ps1
+
+      - name: Build and publish Android APK and AAB
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: APP
+          mobile: android
+          tauriScript: cargo tauri
+          tagName: ${{ github.ref_name }}
+          releaseName: "MovieX Connect ${{ github.ref_name }}"
+          releaseBody: "MovieX Connect mobile packages."
+          releaseDraft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+          args: "--apk --aab"
+
+  release-ios:
+    name: Build signed iPhone package
+    needs:
+      - validate
+      - release-desktop
+    if: ${{ vars.MOVIEX_IOS_RELEASE == 'true' }}
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: APP -> APP/target
+
+      - name: Install Tauri CLI and initialize iOS project
+        run: |
+          cargo install tauri-cli --version "^2" --locked
+          cd APP
+          cargo tauri ios init --ci
+
+      - name: Build and publish signed iOS package
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_MOBILE_PROVISION: ${{ secrets.IOS_MOBILE_PROVISION }}
+        with:
+          projectPath: APP
+          mobile: ios
+          tauriScript: cargo tauri
+          tagName: ${{ github.ref_name }}
+          releaseName: "MovieX Connect ${{ github.ref_name }}"
+          releaseBody: "MovieX Connect iPhone package."
+          releaseDraft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+          args: "--export-method app-store-connect"

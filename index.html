@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="hu">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101116">
+    <meta name="description" content="Fedezz fel filmeket és sorozatokat a MovieX katalógusában.">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="icon" href="./icon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./styles.css">
+    <title>MovieX — filmek, amik megtalálnak</title>
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Ugrás a tartalomra</a>
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="MovieX főoldal">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <span>MOVIEX</span>
+      </a>
+      <nav class="main-nav" aria-label="Fő navigáció">
+        <button class="nav-link is-active" data-view="discover">Felfedezés</button>
+        <button class="nav-link" data-view="movies">Összes film</button>
+        <button class="nav-link" data-view="series">Összes sorozat</button>
+        <button class="nav-link" data-view="saved">Saját listám <span id="saved-count" class="count-badge">0</span></button>
+        <button class="nav-link" id="admin-nav" data-open-admin hidden>Admin</button>
+      </nav>
+      <label class="search-box">
+        <span class="sr-only">Keresés cím alapján</span>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg>
+        <input id="search" type="search" placeholder="Keress filmeket, sorozatokat…" autocomplete="off">
+        <kbd class="search-hint">/</kbd>
+      </label>
+      <button class="profile-button" id="profile-button" aria-label="Profilmenü" aria-expanded="false" aria-controls="profile-menu">
+        <span class="profile-avatar">M</span><span class="profile-label">Belépés</span>
+      </button>
+      <section class="profile-menu" id="profile-menu" aria-label="Profilmenü" hidden>
+        <div class="profile-menu-user">
+          <span>Üdv,</span>
+          <strong id="profile-menu-name">Vendég</strong>
+          <span class="profile-role" id="profile-menu-role">Látogató</span>
+        </div>
+        <button type="button" class="profile-menu-item" data-profile-action="recap"><span aria-hidden="true">★</span> 2026 Recap</button>
+        <button type="button" class="profile-menu-item" data-profile-action="history"><span aria-hidden="true">◧</span> Előzmények</button>
+        <button type="button" class="profile-menu-item" id="profile-pair-device" data-profile-action="pair-device" hidden><span aria-hidden="true">▣</span> TV összekapcsolása</button>
+        <button type="button" class="profile-menu-item" id="profile-tv-devices" data-profile-action="tv-devices" hidden><span aria-hidden="true">▣</span> TV-k és vezérlés</button>
+        <button type="button" class="profile-menu-item" data-profile-action="saved"><span aria-hidden="true">☷</span> Saját listám</button>
+        <button type="button" class="profile-menu-item" data-profile-action="requests"><span aria-hidden="true">♧</span> Kérések</button>
+        <button type="button" class="profile-menu-item" data-profile-action="support"><span aria-hidden="true">＄</span> Támogatás</button>
+        <button type="button" class="profile-menu-item" data-profile-action="discord"><span aria-hidden="true">◉</span> Discord</button>
+        <button type="button" class="profile-menu-item" data-profile-action="settings"><span aria-hidden="true">⚙</span> Beállítások</button>
+        <button type="button" class="profile-menu-item" id="profile-admin-link" data-profile-action="admin" hidden><span aria-hidden="true">▣</span> Admin panel</button>
+        <button type="button" class="profile-menu-item" id="profile-login-link" data-profile-action="login" hidden><span aria-hidden="true">↪</span> Belépés / regisztráció</button>
+        <button type="button" class="profile-menu-item" id="profile-logout-link" data-profile-action="logout" hidden><span aria-hidden="true">⇥</span> Kijelentkezés</button>
+      </section>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="live-dot"></span> FELKAPOTT A HÉTEN</p>
+          <p class="hero-kicker">A TMDB adatbázisából</p>
+          <h1 id="hero-title">Filmek az adatbázisból</h1>
+          <p class="hero-description" id="hero-description">Kapcsolódás a filmes adatbázishoz…</p>
+          <div class="hero-meta" id="hero-meta" hidden><span id="hero-year"></span><span class="meta-dot"></span><span id="hero-genres"></span><span class="rating" id="hero-rating"></span></div>
+          <div class="hero-actions">
+            <button class="button button-primary" id="hero-details" disabled><span aria-hidden="true">▶</span> Részletek</button>
+            <button class="button button-quiet" id="hero-save" disabled>＋ Saját listámhoz</button>
+          </div>
+        </div>
+        <div class="hero-art" role="img" aria-label="Kiemelt film képe">
+          <img id="hero-image" alt="" hidden>
+          <div class="planet"></div><div class="horizon"></div><div class="hero-art-caption">TRENDING · TMDB</div>
+        </div>
+      </section>
+
+      <section class="continue-watching" id="continue-watching" aria-labelledby="continue-watching-title" hidden>
+        <div class="row-heading"><div><h2 id="continue-watching-title">Folytatás</h2><p>A fiókodban mentett lejátszások</p></div></div>
+        <div class="continue-watching-list" id="continue-watching-list"></div>
+      </section>
+
+      <section class="browse-bar" aria-label="Böngészési kategóriák">
+        <div><p class="eyebrow">JÓ ESTÉT!</p><h2 id="page-title">Mit néznél ma?</h2></div>
+        <div class="browse-options">
+          <div class="genre-chips" aria-label="Műfaj szűrése">
+            <button class="chip is-selected" data-genre="all">Minden</button>
+            <button class="chip" data-genre="Sci-fi">Sci-fi</button>
+            <button class="chip" data-genre="Kaland">Kaland</button>
+            <button class="chip" data-genre="Dráma">Dráma</button>
+            <button class="chip" data-genre="Vígjáték">Vígjáték</button>
+            <button class="chip" data-genre="Animáció">Animáció</button>
+            <button class="chip" data-genre="Horror">Horror</button>
+            <button class="chip" data-genre="Thriller">Thriller</button>
+            <button class="chip" data-genre="Bűnügyi">Bűnügyi</button>
+            <button class="chip" data-genre="Romantikus">Romantikus</button>
+            <button class="chip" data-genre="Családi">Családi</button>
+            <button class="chip" data-genre="Akció">Akció</button>
+            <button class="chip" data-genre="Fantasy">Fantasy</button>
+            <button class="chip" data-genre="Történelmi">Történelmi</button>
+            <button class="chip" data-genre="Western">Western</button>
+            <button class="chip" data-genre="Dokumentum">Dokumentum</button>
+            <button class="chip" data-genre="Rejtély">Rejtély</button>
+            <button class="chip" data-genre="Zene">Zene</button>
+            <button class="chip" data-genre="Háborús">Háborús</button>
+            <button class="chip" data-genre="Gyerek">Gyerek</button>
+            <button class="chip" data-genre="TV-film">TV-film</button>
+          </div>
+          <div class="catalog-filters">
+            <label id="watchlist-filter-label" hidden for="watchlist-filter">Saját lista</label>
+            <select id="watchlist-filter" hidden aria-labelledby="watchlist-filter-label">
+              <option value="all">Minden állapot</option>
+              <option value="want-to-watch">Megnézendő</option>
+              <option value="watching">Elkezdtem</option>
+              <option value="watched">Megnéztem</option>
+            </select>
+            <label for="catalog-type-filter">Típus</label>
+            <select id="catalog-type-filter">
+              <option value="all">Film és sorozat</option>
+              <option value="movie">Csak film</option>
+              <option value="tv">Csak sorozat</option>
+            </select>
+            <label for="catalog-rating-filter">Minimum értékelés</label>
+            <select id="catalog-rating-filter">
+              <option value="0">Bármilyen</option>
+              <option value="6">6 pont</option>
+              <option value="7">7 pont</option>
+              <option value="8">8 pont</option>
+            </select>
+            <label for="catalog-sort">Rendezés</label>
+            <select id="catalog-sort">
+              <option value="recent">Alapértelmezett</option>
+              <option value="title">Cím szerint</option>
+              <option value="rating">Értékelés szerint</option>
+              <option value="year">Megjelenés szerint</option>
+            </select>
+            <button class="button button-quiet" id="random-title" type="button" data-random-pick title="Választás az aktuális szűrők találatai közül">🎲 Meglepetés</button>
+          </div>
+        </div>
+      </section>
+
+      <div id="catalog" aria-live="polite"></div>
+      <section class="api-state" id="api-state" role="status" aria-live="polite" hidden>
+        <h2 id="api-state-title">Betöltés…</h2>
+        <p id="api-state-message">Filmek és sorozatok lekérése a TMDB adatbázisából.</p>
+        <button class="button button-quiet" id="retry-load" data-retry hidden>Újrapróbálás</button>
+      </section>
+      <section class="empty-state" id="empty-state" hidden>
+        <span class="empty-icon" aria-hidden="true">⌕</span>
+        <h2>Most nincs találat</h2>
+        <p>Próbálj másik címet vagy műfajt keresni.</p>
+        <button class="button button-quiet" id="clear-filters">Szűrők törlése</button>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <a class="brand brand-small" href="#"><span class="brand-mark" aria-hidden="true">M</span><span>MOVIEX</span></a>
+      <p>Filmes felfedező — csak jogtiszta tartalmakhoz.</p>
+      <span>Filmadatok és képek: <a href="https://www.themoviedb.org/" rel="noreferrer" target="_blank">TMDB</a>. This product uses the TMDB API but is not endorsed or certified by TMDB.</span>
+    </footer>
+
+    <dialog id="details-dialog" class="details-dialog">
+      <button class="dialog-close" id="close-dialog" aria-label="Ablak bezárása">×</button>
+      <div class="dialog-art" id="dialog-art"></div>
+      <div class="dialog-copy">
+        <p class="eyebrow" id="dialog-type"></p>
+        <h2 id="dialog-title"></h2>
+        <p class="dialog-meta" id="dialog-meta"></p>
+        <p id="dialog-description"></p>
+        <section class="dialog-seasons" id="dialog-seasons" aria-label="Évadok" hidden>
+          <h3>Sorozat évadjai</h3>
+          <div id="dialog-season-list"></div>
+        </section>
+        <section class="trailer-panel" aria-label="Hivatalos előzetes">
+          <div class="trailer-status is-loading" id="trailer-status" role="status" aria-live="polite">
+            <span class="trailer-logo" aria-hidden="true">M</span>
+            <span class="trailer-status-text">Hivatalos előzetes keresése…</span>
+          </div>
+          <div class="trailer-frame" id="trailer-frame" hidden></div>
+          <button class="button button-primary" id="trailer-play" type="button" hidden>▶ Hivatalos előzetes lejátszása</button>
+          <div class="title-video-sources" id="title-video-sources" hidden>
+            <h3>Elérhető lejátszási források</h3>
+            <div id="title-video-links"></div>
+          </div>
+          <p class="trailer-note">A külső webhelyek beágyazását a szolgáltató letilthatja. A tartalmat a külső forrás szolgáltatja; csak olyan videót adj hozzá, amelynek megosztására jogosult vagy.</p>
+        </section>
+        <button class="button button-primary" id="dialog-save">＋ Saját listámhoz</button>
+        <button class="button button-quiet" id="dialog-send-tv" type="button" hidden>Lejátszás TV-n</button>
+        <p class="legal-note">A MovieX a TMDB metaadatait és hivatalos YouTube-előzeteseket jelenít meg. A videókat a megadott külső forrás játssza le; csak olyan tartalmat adj hozzá, amelynek terjesztési jogával rendelkezel.</p>
+      </div>
+    </dialog>
+
+    <dialog id="watch-dialog" class="watch-dialog" aria-label="Sorozatlejátszó">
+      <div class="watch-header">
+        <nav class="watch-tabs" aria-label="Lejátszási nézetek">
+          <button type="button" class="watch-tab is-active" data-watch-panel="episodes">EPIZÓDOK</button>
+          <button type="button" class="watch-tab" data-watch-panel="seasons">ÉVADAK</button>
+        </nav>
+        <button class="dialog-close" id="close-watch-dialog" aria-label="Lejátszó bezárása">×</button>
+      </div>
+      <div class="watch-layout">
+        <aside class="watch-sidebar">
+          <button type="button" class="watch-back" id="watch-back">← Vissza a sorozathoz</button>
+          <section class="watch-picker" id="watch-season-picker" hidden>
+            <h2>Évadak</h2>
+            <div id="watch-season-list"></div>
+          </section>
+          <section class="watch-picker" id="watch-episode-picker">
+            <h2 id="watch-season-heading">Epizódok</h2>
+            <div class="watch-episode-tools">
+              <label class="sr-only" for="watch-episode-search">Epizód keresése</label>
+              <input id="watch-episode-search" type="search" placeholder="Epizód keresése…" autocomplete="off">
+              <label class="sr-only" for="watch-episode-filter">Epizódok szűrése</label>
+              <select id="watch-episode-filter">
+                <option value="all">Minden epizód</option>
+                <option value="unwatched">Nézetlenek</option>
+                <option value="watched">Megnézettek</option>
+              </select>
+            </div>
+            <div id="watch-episode-list" aria-live="polite"></div>
+            <button type="button" class="watch-next" id="watch-next-episode" disabled>→ Következő epizód</button>
+          </section>
+        </aside>
+        <section class="watch-main" aria-label="Videolejátszó">
+          <div class="watch-main-heading">
+            <h1 id="watch-episode-title">Válassz egy epizódot</h1>
+            <div class="watch-main-actions">
+              <button type="button" class="button button-quiet" id="watch-fullscreen" disabled>Teljes képernyő</button>
+              <button type="button" class="button button-quiet" id="watch-share-episode" disabled>Link másolása</button>
+              <label class="connect-device-control" id="watch-connect-control" hidden>
+                <span>Lejátszás ezen:</span>
+                <select id="watch-connect-device" aria-label="Csatlakoztatott eszköz"></select>
+              </label>
+              <button type="button" class="button button-quiet" id="watch-send-tv" hidden disabled>Lejátszás TV-n</button>
+            </div>
+          </div>
+          <p id="watch-player-status" role="status" aria-live="polite">Az epizód forrása betöltéskor jelenik meg.</p>
+          <div class="watch-player-frame" id="watch-player-frame"></div>
+          <div class="watch-source-list" id="watch-source-list" aria-label="Beküldött linkek"></div>
+        </section>
+      </div>
+    </dialog>
+
+    <dialog id="device-pair-dialog" class="settings-dialog device-pair-dialog" aria-labelledby="device-pair-title">
+      <button class="dialog-close" id="close-device-pair-dialog" aria-label="TV-kapcsolat bezárása">×</button>
+      <div class="settings-content">
+        <p class="eyebrow">MOVIEX · ESZKÖZÖK</p>
+        <h2 id="device-pair-title">TV összekapcsolása</h2>
+        <section id="tv-pairing-panel" hidden>
+          <p class="device-pair-instructions">Írd be ezt a kódot a számítógépen, a bejelentkezett MovieX-fiók TV-összekapcsolásánál. A kód 5 percig használható.</p>
+          <strong class="device-pair-code" id="tv-pairing-code">—</strong>
+          <p class="device-pair-status" id="tv-pairing-status" role="status" aria-live="polite">Kapcsolódási kód kérése…</p>
+          <button type="button" class="button button-quiet" id="refresh-tv-pairing">Új kód kérése</button>
+        </section>
+        <section id="computer-pairing-panel" hidden>
+          <p class="device-pair-instructions">Írd be a TV-n látható kódot, hogy összekapcsold a TV böngészőt a fiókoddal.</p>
+          <form id="device-pair-form" class="device-pair-form">
+            <label for="device-pair-code">TV-kapcsolási kód</label>
+            <input id="device-pair-code" type="text" maxlength="12" inputmode="text" autocomplete="one-time-code" required>
+            <p class="form-error" id="device-pair-error" role="alert" hidden></p>
+            <button class="button button-primary" id="device-pair-submit" type="submit">TV összekapcsolása</button>
+          </form>
+          <p class="device-pair-status" id="device-pair-success" role="status" hidden></p>
+        </section>
+      </div>
+    </dialog>
+
+    <dialog id="tv-devices-dialog" class="settings-dialog tv-devices-dialog" aria-labelledby="tv-devices-title">
+      <button class="dialog-close" id="close-tv-devices-dialog" aria-label="TV-vezérlés bezárása">×</button>
+      <div class="settings-content">
+        <p class="eyebrow">MOVIEX · ESZKÖZÖK</p>
+        <h2 id="tv-devices-title">Csatlakoztatott TV-k</h2>
+        <p class="device-pair-instructions">Az aktuális címet átküldheted, támogatott videónál 10 másodpercet tekerhetsz és némíthatsz, folytathatod az elmentett pozíciótól, válthatsz epizódot, vagy leválaszthatod a TV-t. A külső lejátszók saját vezérlőit a MovieX nem tudja kezelni.</p>
+        <div class="tv-device-list" id="tv-device-list" aria-live="polite"></div>
+        <button type="button" class="button button-quiet" id="refresh-tv-devices">TV-k frissítése</button>
+      </div>
+    </dialog>
+
+    <dialog id="auth-dialog" class="details-dialog auth-dialog">
+      <button class="dialog-close" id="close-auth-dialog" aria-label="Ablak bezárása">×</button>
+      <div class="auth-copy">
+        <p class="eyebrow">MOVIEX FIÓK</p>
+        <h2 id="auth-title">Belépés</h2>
+        <div class="auth-tabs" role="tablist" aria-label="Fiókműveletek">
+          <button type="button" class="chip is-selected" data-auth-mode="login">Belépés</button>
+          <button type="button" class="chip" data-auth-mode="register">Regisztráció</button>
+        </div>
+        <form id="auth-form">
+          <label for="auth-email">E-mail-cím</label>
+          <input id="auth-email" name="email" type="email" autocomplete="email" maxlength="254" required>
+          <label for="auth-password">Jelszó</label>
+          <input id="auth-password" name="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required>
+          <div id="confirm-password-field" hidden>
+            <label for="auth-confirm-password">Jelszó megerősítése</label>
+            <input id="auth-confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128">
+          </div>
+          <p class="form-error" id="auth-error" role="alert" hidden></p>
+          <button class="button button-primary auth-submit" id="auth-submit" type="submit">Belépés</button>
+          <p class="form-hint">A regisztrációhoz legalább 12 karakteres jelszó szükséges.</p>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog id="settings-dialog" class="settings-dialog">
+      <button class="dialog-close" id="close-settings-dialog" aria-label="Beállítások bezárása">×</button>
+      <div class="settings-content">
+        <h2>Beállítások</h2>
+        <div class="settings-tabs" role="tablist" aria-label="Beállítási kategóriák">
+          <button type="button" class="settings-tab is-active" data-settings-tab="playback" role="tab" aria-selected="true">Lejátszás</button>
+          <button type="button" class="settings-tab" data-settings-tab="search" role="tab" aria-selected="false">Keresés</button>
+          <button type="button" class="settings-tab" data-settings-tab="appearance" role="tab" aria-selected="false">Megjelenés</button>
+        </div>
+        <section class="settings-panel" data-settings-panel="playback">
+          <label class="setting-row"><span><strong>Videó automatikus indítása</strong><small>Lejátszás gomb megnyomásakor induljon el a kiválasztott videó.</small></span><input type="checkbox" data-setting="autoplay"></label>
+          <label class="setting-row"><span><strong>Animációk csökkentése</strong><small>Kevesebb mozgás és animáció az alkalmazásban.</small></span><input type="checkbox" data-setting="reduceMotion"></label>
+        </section>
+        <section class="settings-panel" data-settings-panel="search" hidden>
+          <label class="setting-row"><span><strong>Keresés gépelés közben</strong><small>A találatok automatikusan frissülnek, miközben gépelsz.</small></span><input type="checkbox" data-setting="searchAsYouType"></label>
+          <p class="setting-footnote">Ha kikapcsolod, a keresés az Enter billentyűvel indul.</p>
+        </section>
+        <section class="settings-panel" data-settings-panel="appearance" hidden>
+          <label class="setting-row"><span><strong>Nagyobb kontraszt</strong><small>Erősebb szöveg- és fókuszjelölés.</small></span><input type="checkbox" data-setting="highContrast"></label>
+          <div class="setting-row setting-theme-row"><span><strong>Válassz témát</strong><small>Állítsd be a kiemelőszínt.</small></span>
+            <div class="theme-options" role="group" aria-label="Témaszín">
+              <button type="button" data-theme="#c5f36b" aria-label="Zöld téma"></button>
+              <button type="button" data-theme="#62d8ff" aria-label="Kék téma"></button>
+              <button type="button" data-theme="#ff8bc7" aria-label="Rózsaszín téma"></button>
+              <button type="button" data-theme="#b79aff" aria-label="Lila téma"></button>
+              <button type="button" data-theme="#ffad66" aria-label="Narancs téma"></button>
+            </div>
+          </div>
+        </section>
+        <p class="settings-footnote">A beállításokat ezen az eszközön mentjük.</p>
+      </div>
+    </dialog>
+
+    <dialog id="requests-dialog" class="settings-dialog requests-dialog" aria-labelledby="requests-title">
+      <button class="dialog-close" id="close-requests-dialog" aria-label="Kérések bezárása">×</button>
+      <div class="settings-content">
+        <p class="eyebrow">MOVIEX · KÖZÖSSÉG</p>
+        <h2 id="requests-title">Film- és sorozatkérések</h2>
+        <p class="request-intro">Kérj felvételt a katalógusba. Az admin átnézi a kérést; videólink csak külön, jogtiszta forrásként adható hozzá.</p>
+        <form id="request-form" class="request-form">
+          <label for="request-title">Cím</label>
+          <input id="request-title" name="title" type="text" minlength="2" maxlength="120" autocomplete="off" required>
+          <label for="request-media-type">Típus</label>
+          <select id="request-media-type" name="mediaType">
+            <option value="movie">Film</option>
+            <option value="tv">Sorozat</option>
+          </select>
+          <label for="request-note">Megjegyzés <span>(nem kötelező)</span></label>
+          <textarea id="request-note" name="note" maxlength="500" rows="3" placeholder="Például évad vagy nyelvi változat"></textarea>
+          <p class="form-error" id="request-error" role="alert" hidden></p>
+          <button class="button button-primary" id="request-submit" type="submit">Kérés elküldése</button>
+        </form>
+        <h3 class="request-list-heading">Saját kéréseim</h3>
+        <p class="form-error" id="request-list-error" role="alert" hidden></p>
+        <div class="request-list" id="request-list" aria-live="polite"></div>
+      </div>
+    </dialog>
+
+    <dialog id="admin-dialog" class="admin-dialog">
+      <button class="dialog-close" id="close-admin-dialog" aria-label="Ablak bezárása">×</button>
+      <div class="admin-content">
+        <p class="eyebrow">MOVIEX · ADMIN</p>
+        <h2>Admin panel</h2>
+        <div class="admin-stats">
+          <div><span>Felhasználók</span><strong id="admin-total-users">—</strong></div>
+          <div><span>Adminok</span><strong id="admin-total-admins">—</strong></div>
+          <div><span>Új fiók (7 nap)</span><strong id="admin-new-users">—</strong></div>
+        </div>
+        <div class="admin-table-heading">
+          <h3>Fiókok kezelése</h3>
+          <button class="button button-quiet" id="refresh-admin">Frissítés</button>
+        </div>
+        <p class="form-error" id="admin-error" role="alert" hidden></p>
+        <div class="admin-table-wrap">
+          <table>
+            <thead><tr><th>E-mail-cím</th><th>Szerepkör</th><th>Regisztrált</th></tr></thead>
+            <tbody id="admin-user-rows"></tbody>
+          </table>
+        </div>
+        <section class="admin-media-manager" aria-labelledby="admin-requests-title">
+          <div class="admin-table-heading">
+            <h3 id="admin-requests-title">Filmkérések kezelése</h3>
+            <button class="button button-quiet" id="refresh-requests">Frissítés</button>
+          </div>
+          <p class="form-error" id="admin-request-error" role="alert" hidden></p>
+          <div class="request-admin-list" id="admin-request-list"></div>
+        </section>
+        <section class="admin-media-manager" aria-labelledby="admin-media-title">
+          <h3 id="admin-media-title">Videóforrások kezelése</h3>
+          <p>A mentett adatlapok fent láthatók: kattints egy címre a módosításhoz, nem kell újra megadnod a külső linkjét. Ha nincs külső adatlap, készíts saját film- vagy sorozatadatlapot. Külső film- vagy sorozatadatlapot TMDB-azonosítós linkkel vagy tömeges importtal adhatsz hozzá. Filmhez HTTPS-lejátszási forrást, sorozathoz évad- és epizódforrásokat adhatsz meg; az epizódforrásnak beágyazást engedélyező külső oldalnak kell lennie.</p>
+          <p class="form-error" id="media-manager-error" role="alert" hidden></p>
+          <section class="admin-catalog-browser" aria-labelledby="admin-catalog-title">
+            <div class="admin-table-heading">
+              <h4 id="admin-catalog-title">Mentett adatlapok</h4>
+              <button class="button button-quiet" id="refresh-admin-catalog" type="button">Frissítés</button>
+            </div>
+            <input id="admin-catalog-search" type="search" maxlength="100" placeholder="Mentett film vagy sorozat keresése">
+            <p class="form-error" id="admin-catalog-error" role="alert" hidden></p>
+            <div class="admin-catalog-list" id="admin-catalog-list"></div>
+            <section class="catalog-merge-tools" aria-labelledby="catalog-merge-title">
+              <h4 id="catalog-merge-title">Duplikált adatlapok összevonása</h4>
+              <p>A már betöltött képes adatlapok mellett a TMDB-n megkeresheted a még be nem töltött filmeket és sorozatokat is. Az automata normalizálja a címeket, kezeli a dátumot és a filmminőség/feltöltő címkéket, az eredeti címet és az egykarakteres elírásokat. A legpontosabb teljes cím-egyezés előnyt élvez a rövid vagy általános címrészlettel szemben. Felismeri a magyar, római számos, S01E02 és 1x02 epizódcímeket, valamint a „sorozat / epizódcím” és „sorozat / 1. fejezet: epizódcím” formátumot. Az epizódcímeket a TMDB évadadataiban ellenőrzi; csak egyetlen egyezést vagy egyértelmű epizódszámot von össze, a bizonytalan találatokat kihagyja. Az epizód nélküli klipek a sorozat adatlapjához kerülnek. Kézi összevonásnál is választhatsz sorozatot filmként importált saját videó céljaként. A kiválasztott képes adatlap marad meg; a másik linkjei, évadjai és felhasználói állapotai átkerülnek hozzá.</p>
+              <form id="catalog-merge-form" class="admin-media-search">
+                <label class="catalog-merge-field" for="catalog-merge-target">
+                  Megmaradó, képes adatlap
+                  <select id="catalog-merge-target" required>
+                    <option value="">Válaszd ki a képes adatlapot</option>
+                  </select>
+                </label>
+                <label class="catalog-merge-field" for="catalog-merge-source">
+                  Beolvasztandó adatlap
+                  <select id="catalog-merge-source" required>
+                    <option value="">Válaszd ki a beolvasztandó adatlapot</option>
+                  </select>
+                </label>
+                <button class="button button-quiet" id="catalog-merge-submit" type="submit" disabled>Adatlapok összevonása</button>
+              </form>
+              <button class="button button-quiet" id="catalog-merge-auto" type="button">Automatikus összevonás</button>
+              <p class="form-error catalog-merge-status" id="catalog-merge-auto-status" role="status" aria-live="polite" hidden></p>
+              <form id="catalog-merge-search-form" class="admin-media-search">
+                <label class="sr-only" for="catalog-merge-search-query">Még be nem töltött képes adatlap keresése a TMDB-n</label>
+                <input id="catalog-merge-search-query" type="search" maxlength="80" placeholder="Keresés a még be nem töltött képes filmek és sorozatok között">
+                <button class="button button-quiet" id="catalog-merge-search-submit" type="submit">Képes adatlap keresése</button>
+              </form>
+              <p class="form-error catalog-merge-status" id="catalog-merge-search-status" role="status" aria-live="polite" hidden></p>
+              <div class="catalog-merge-search-results" id="catalog-merge-search-results"></div>
+              <p class="form-error catalog-merge-status" id="catalog-merge-status" role="status" aria-live="polite" hidden></p>
+            </section>
+            <button class="button button-quiet" id="create-custom-catalog" type="button">＋ Saját adatlap készítése</button>
+          </section>
+          <form id="catalog-bulk-import-form" class="admin-media-search">
+            <label class="sr-only" for="catalog-bulk-import-urls">Több adatlaplink, soronként egy</label>
+            <textarea id="catalog-bulk-import-urls" rows="3" maxlength="20000" placeholder="Illessz be több adatlaplinket, minden sort külön URL-ként." required></textarea>
+            <button class="button button-quiet" id="catalog-bulk-import-submit" type="submit">Adatlapok tömeges betöltése</button>
+          </form>
+          <p class="form-error catalog-import-status" id="catalog-bulk-import-result" role="status" hidden></p>
+          <section class="videa-channel-import" aria-labelledby="videa-import-title">
+            <h4 id="videa-import-title">Videa-csatorna importálása</h4>
+            <p>A nyilvános csatorna videóit cím és epizódszám alapján rendezi. A meglévő adatlapokat használja, az új címekhez saját adatlapot készít, a duplikált lejátszási linkeket kihagyja. Legfeljebb 500 videót dolgoz fel; videófájlt nem tölt le. Csak olyan tartalmat importálj, amelynek használatára jogosult vagy.</p>
+            <form id="videa-import-form" class="admin-media-search">
+              <label class="sr-only" for="videa-channel-url">Nyilvános Videa-csatorna linkje</label>
+              <input id="videa-channel-url" type="url" maxlength="2048" value="https://videa.hu/tagok/Torok-MexikoiSorozatok-2609032" placeholder="https://videa.hu/tagok/csatorna-azonosito" required>
+              <button class="button button-quiet" id="videa-import-submit" type="submit">Csatorna importálása</button>
+            </form>
+            <p class="form-error catalog-import-status" id="videa-import-result" role="status" aria-live="polite" hidden></p>
+          </section>
+          <form id="media-lookup-form" class="admin-media-search">
+            <label class="sr-only" for="media-lookup-url">Film vagy sorozat adatlaplinkje</label>
+            <input id="media-lookup-url" type="url" maxlength="2048" placeholder="https://mozisarok.hu/tv/58841-bunos-chicago" required>
+            <button class="button button-primary" type="submit">Adatlap betöltése</button>
+          </form>
+          <div id="media-selected-title" hidden>
+            <h4 id="media-selected-name"></h4>
+            <form id="catalog-record-form" class="catalog-record-form">
+              <div class="catalog-record-grid">
+                <label for="catalog-record-type">Típus
+                  <select id="catalog-record-type">
+                    <option value="movie">Film</option>
+                    <option value="tv">Sorozat</option>
+                  </select>
+                </label>
+                <label for="catalog-record-title">Cím
+                  <input id="catalog-record-title" maxlength="300" required>
+                </label>
+                <label for="catalog-record-year">Év
+                  <input id="catalog-record-year" inputmode="numeric" maxlength="4" pattern="[0-9]{4}">
+                </label>
+                <label for="catalog-record-rating">Értékelés
+                  <input id="catalog-record-rating" maxlength="8" placeholder="—">
+                </label>
+                <label for="catalog-record-genres">Műfajok (vesszővel elválasztva)
+                  <input id="catalog-record-genres" maxlength="720">
+                </label>
+                <label for="catalog-record-poster">Poszter HTTPS-linkje
+                  <input id="catalog-record-poster" type="url" maxlength="2048" placeholder="https://…">
+                </label>
+                <label for="catalog-record-backdrop">Háttérkép HTTPS-linkje
+                  <input id="catalog-record-backdrop" type="url" maxlength="2048" placeholder="https://…">
+                </label>
+              </div>
+              <label for="catalog-record-description">Leírás
+                <textarea id="catalog-record-description" maxlength="3000" rows="4"></textarea>
+              </label>
+              <label id="catalog-record-episodes-field" for="catalog-record-episodes" hidden>
+                Saját sorozat epizódjai (soronként: évad|epizód|cím)
+                <textarea id="catalog-record-episodes" maxlength="20000" rows="5" placeholder="1|1|Első epizód&#10;1|2|Második epizód"></textarea>
+              </label>
+              <button class="button button-primary" id="catalog-record-save" type="submit">Adatlap mentése</button>
+            </form>
+            <form id="media-link-form" class="admin-media-search">
+              <div id="episode-target-fields">
+                <label class="sr-only" for="media-season">Évad</label>
+                <select id="media-season" required></select>
+                <label class="sr-only" for="media-episode">Epizód</label>
+                <select id="media-episode" required></select>
+              </div>
+              <label class="sr-only" for="media-source-label">Forrás neve</label>
+              <input id="media-source-label" maxlength="100" placeholder="Forrás neve">
+              <label class="sr-only" for="media-source-url">Lejátszási forrás URL-je</label>
+              <input id="media-source-url" type="url" maxlength="2048" placeholder="https://…" required>
+              <button id="media-link-submit" class="button button-primary" type="submit">Epizódlink mentése</button>
+            </form>
+            <div class="media-link-rows" id="media-link-rows"></div>
+          </div>
+        </section>
+      </div>
+    </dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

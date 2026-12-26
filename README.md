@@ -1,1 +1,95 @@
-# moviex.elementalhost.eu-app
+# MovieX
+
+
+
+
+MovieX is an Express.js movie and TV catalog. TMDB supplies catalog metadata and artwork; SQLite or MySQL stores accounts, sessions, saved favorites, admin-added shared catalog titles, and admin-managed media links. It can embed official YouTube trailers and play externally hosted, rights-cleared sources without proxying or storing video files.
+
+## Run locally
+
+Requirements: Node.js 22 or newer.
+
+1. Get a TMDB **API Read Access Token (v4)** from [themoviedb.org](https://www.themoviedb.org/).
+2. Set `TMDB_ACCESS_TOKEN` in `.env`.
+3. Set `ADMIN_PASSWORD` in `.env` to a unique password with at least 12 characters. The admin email defaults to `kellacsati@gmail.com`; it can also be set with `ADMIN_EMAIL`.
+4. From PowerShell in this project directory, run:
+
+   ```powershell
+   npm install
+   npm start
+   ```
+
+5. Open `http://localhost:5173`.
+
+The `.env` file is ignored by Git. Never commit it or share the admin password or TMDB token. `ADMIN_PASSWORD` bootstraps the admin account only the first time; later changes to that environment value do not overwrite the password stored in the database. For an intentional one-time reset, set `ADMIN_PASSWORD_RESET_TOKEN` to a new random value of 32–256 characters and deploy/restart. The configured `ADMIN_PASSWORD` is applied once per reset token, and existing admin sessions are revoked. The token is recorded as a hash in the database, so restarting with the same token will not reset the password again; use a new token for another reset. Remove the reset-token environment variable after the reset. Admin passwords are stored as scrypt hashes, never as cookies. After admin login, MovieX keeps an opaque, HTTP-only session cookie for up to one year and renews it during active use; regular user sessions last seven days. Logging out or deleting the session invalidates the cookie.
+
+The server console emits one-line JSON events for startup, admin initialization, API writes/errors/slow requests, and Videa import progress. API request logs include a request ID, method, path, status, and duration; query strings, request bodies, cookies, and tokens are not logged.
+
+## Database and accounts
+
+SQLite is the default and creates `data/moviex.sqlite` automatically. To use MySQL, first create a database and a dedicated user with permission to create and modify tables in that database. Then set these values in `.env`:
+
+```env
+DB_DRIVER=mysql
+MYSQL_HOST=127.0.0.1
+MYSQL_PORT=3306
+MYSQL_USER=moviex
+MYSQL_PASSWORD=your-database-password
+MYSQL_DATABASE=moviex
+```
+
+Open `/tv` in any browser to show a pairing code; opening the route does not require a MovieX login or a TV-specific browser. Sign in on a phone or computer and enter the code from the account menu to connect the device. The code renews automatically if it expires.
+
+Restart MovieX; it creates the required tables on startup. The MySQL database must already exist, and its user needs access to it. To switch back to SQLite, set `DB_DRIVER=sqlite`. SQLite and MySQL maintain separate data; changing the driver does not migrate existing accounts or favorites.
+
+Both databases store user records with scrypt password hashes, hashed session tokens, saved favorites, shared catalog titles, admin-managed media links, account-scoped watch progress, watched episodes, paired TV sessions and their short-lived remote commands, and temporary playback leases. Keep database credentials private and never put database files in a public static folder.
+
+After pairing a TV, use **TV-k és vezérlés** in the account menu or **Lejátszás TV-n** in a title/episode view to send playback to an online TV. The device list also offers 10-second seeking, mute, previous/next episode, play/pause, and disconnect actions. Seeking, mute, and play/pause work with MovieX's native video element; third-party embedded players must be controlled with their own controls.
+
+The personal list supports **to watch**, **started**, and **watched** statuses, with status filtering and sorting. On the home page, recommendations use genres from saved titles, browsing history, and playback progress against titles already loaded in the catalog. The appearance settings include a higher-contrast mode.
+
+Catalog discovery also supports title-type and minimum-rating filters, a surprise pick from the current results, and one-click resume buttons on cards with saved playback progress. These filters and random picks use the titles currently loaded in the browser.
+
+The home page includes more genre chips and genre-specific rows. **Összes film** and **Összes sorozat** show their respective TMDB catalogs separately, with numbered page navigation; saved custom catalog titles are included on the first page.
+
+The Films and Series pages use numbered TMDB pagination, and search results load more pages when requested. TMDB limits browsing to 500 pages per query; this is a catalog of available metadata, not every film ever made. MovieX uses a title's poster first, falls back to its backdrop if needed, and requests additional artwork metadata from TMDB when both are missing. If TMDB has no usable image, MovieX displays a branded placeholder.
+
+When an admin loads a movie or series from its TMDB-backed detail-page URL in the media manager, MovieX saves or updates that metadata in the shared database. Saved titles appear in the common catalog, movie/series lists, and title search for every visitor; per-user favorites remain separate.
+
+Users can register and sign in from the page, save favorites, and submit film or series requests. Users can review their request status; admins can accept, reject, or mark a request available from the admin panel. Each account can have up to 20 pending requests, and duplicate pending requests for the same title are blocked.
+
+The admin panel lists accounts, shows basic registration statistics, allows role changes, and can associate HTTPS YouTube, MP4, WebM, or external webpage sources with TMDB movies. For TV series, admins can select a TMDB season and episode and save a separate external webpage URL for that episode. Episode webpages are embedded in a restricted sandbox; many websites prohibit iframe embedding, which MovieX cannot override. These source URLs are visible to visitors, so do not save private or temporary signed URLs. Only add media for which you hold distribution rights. The last admin cannot be demoted. Login, registration, and request submissions are rate limited.
+
+Admins can browse and search the shared catalog from the admin panel, select a saved title without importing its link again, and edit its metadata and source links. The duplicate-merge tool can search TMDB for image-bearing movies and series that have not yet been added to the catalog, then keep that image-backed record while merging a saved duplicate into it. Its automatic merge button normalizes title punctuation, recognizes trailing upload dates, film-quality/uploader labels, original TMDB titles, and unique one-character title typos. It ranks a full-title/original-title match above a short shared subtitle so generic matches do not hide a stronger result, confirms the proposed batch before changing data, and skips ambiguous or unmatched records. It also recognizes episode-style Videa titles (including underscores, Roman-numeral seasons, `S01E02`, and `1x02`). Custom movie entries in `series / episode title` form are matched against TMDB season episode names; explicit `chapter` numbers can also identify an episode when its title is localized differently. A custom movie entry that is clearly an episode can be moved into its matching image-backed series and episode; a clearly series-prefixed clip or a video whose title exactly matches the series can be attached to the series title page without inventing an episode. The manual merge tool also allows selecting a series as the target for a custom movie video. Links, favorites, watch progress, and playback references are preserved. If a selected saved record is missing artwork, its TMDB artwork can be fetched during the merge. Links, seasons/episodes, favorites, watch progress, watched episodes, active playbacks, and queued TV commands are carried over in one transaction before the duplicate record is removed. They can also paste up to 50 TMDB-backed movie or series detail links, one per line, or create a custom film or series without a TMDB page. Custom series episodes are entered one per line as `season|episode|title`. The Videa channel importer accepts public `https://videa.hu/tagok/...` channel URLs and reads up to 500 public video entries per batch. It matches titles to saved catalog records, creates custom records for new titles, and offers a continuation button when more channel pages remain. Hungarian episode labels such as `2. évad 20. rész`, underscored labels such as `..._119_resz`, Roman seasons such as `III. évad 67`, and `S01E02`/`1x02` labels are grouped into seasons; channel-name prefixes in video titles are removed when they match the uploader's name, and duplicate playback links are skipped. It saves Videa's public player URLs and does not download or proxy video files. Review the import result for skipped items, and only import content for which you hold distribution rights. Signed-in users can mark episodes as watched, filter/search the episode list, and continue from their saved episode or supported native-video timestamp. Episode share links open the selected episode in MovieX. A TV browser can display a short-lived pairing code for a signed-in computer to connect the TV to the same account. Each account can have up to three active playback sessions; inactive leases expire automatically.
+
+## Android and Android TV
+
+MovieX is a responsive web app and installable PWA, not a native Android APK. Deploy it at an HTTPS address, then open that address on an Android device in a browser that supports PWA installation. Use the browser menu's **Install app** or **Add to Home screen** action. The service worker caches the app shell; browsing the catalog, signing in, and loading media still require a network connection.
+
+On Android TV, open the same HTTPS address in a compatible TV browser. The catalog supports remote-control arrow keys to move between titles and Enter/OK to open one. Browser support and PWA installation options vary by TV model; MovieX does not currently include a separate Android TV app.
+
+## Environment variables
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `TMDB_ACCESS_TOKEN` | TMDB API v4 read token | unset |
+| `PUBLIC_BASE_URL` | Public HTTP(S) origin used for shareable episode links | unset |
+| `ADMIN_EMAIL` | Bootstrap admin account | `kellacsati@gmail.com` |
+| `ADMIN_PASSWORD` | Bootstrap admin password; 12–128 characters | unset |
+| `ADMIN_PASSWORD_RESET_TOKEN` | Optional single-use token to reset the admin password intentionally; 32–256 characters | unset |
+| `DB_DRIVER` | Database engine: `sqlite` or `mysql` | `sqlite` |
+| `DATABASE_PATH` | SQLite database file path | `data/moviex.sqlite` |
+| `MYSQL_HOST` | MySQL server host | `127.0.0.1` |
+| `MYSQL_PORT` | MySQL server port | `3306` |
+| `MYSQL_USER` | MySQL username | unset |
+| `MYSQL_PASSWORD` | MySQL password | unset |
+| `MYSQL_DATABASE` | Existing MySQL database name | unset |
+| `PORT` | HTTP server port | `5173` |
+| `HOST` | Bind address | `0.0.0.0` |
+| `TRUST_PROXY_HOPS` | Number of trusted reverse-proxy hops | `0` |
+
+For production, use HTTPS, set `NODE_ENV=production` so session cookies are Secure, and provide secrets through the host's secret environment settings. The server binds to `0.0.0.0` by default so hosting platforms can reach it; use the port supplied by the host through `PORT`. If the host puts a reverse proxy in front of Node, set `TRUST_PROXY_HOPS` to the number of trusted proxies between the client and the app (commonly `1`). Only trust the actual proxy chain; do not set it to `true` or a larger number just to suppress a warning. Configure a persistent disk for SQLite or backups for MySQL.
+
+## Data source and rights
+
+Film and TV metadata and images are provided by the TMDB API. This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming requires a separate, properly licensed provider.
