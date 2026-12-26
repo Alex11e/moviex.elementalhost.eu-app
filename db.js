@@ -83,6 +83,13 @@ const db = {
           created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS password_resets (
+          token_hash TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          expires_at INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS favorites (
           user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           media_type TEXT NOT NULL CHECK (media_type IN ('movie', 'tv')),
@@ -169,6 +176,7 @@ const db = {
           label TEXT NOT NULL,
           url TEXT NOT NULL,
           player_type TEXT NOT NULL CHECK (player_type IN ('video', 'youtube', 'iframe')),
+          adblock_mode TEXT NOT NULL DEFAULT 'auto' CHECK (adblock_mode IN ('auto', 'on', 'off')),
           url_hash TEXT NOT NULL,
           created_at TEXT NOT NULL,
           created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -239,6 +247,9 @@ const db = {
       if (!mediaLinkColumns.has("episode_number")) {
         sqlite.exec("ALTER TABLE media_links ADD COLUMN episode_number INTEGER");
       }
+      if (!mediaLinkColumns.has("adblock_mode")) {
+        sqlite.exec("ALTER TABLE media_links ADD COLUMN adblock_mode TEXT NOT NULL DEFAULT 'auto'");
+      }
       sqlite.exec(`
         CREATE INDEX IF NOT EXISTS media_links_episode_idx
         ON media_links(media_type, tmdb_id, season_number, episode_number)
@@ -294,6 +305,17 @@ const db = {
         token_hash CHAR(64) NOT NULL,
         created_at VARCHAR(32) NOT NULL,
         PRIMARY KEY (token_hash)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS password_resets (
+        token_hash CHAR(64) NOT NULL,
+        user_id BIGINT UNSIGNED NOT NULL,
+        expires_at BIGINT UNSIGNED NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (token_hash),
+        KEY password_resets_expiry_idx (expires_at),
+        CONSTRAINT password_resets_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
     await pool.query(`
@@ -414,6 +436,7 @@ const db = {
         label VARCHAR(100) NOT NULL,
         url VARCHAR(2048) NOT NULL,
         player_type ENUM('video', 'youtube', 'iframe') NOT NULL,
+        adblock_mode ENUM('auto', 'on', 'off') NOT NULL DEFAULT 'auto',
         url_hash CHAR(64) NOT NULL,
         created_at VARCHAR(32) NOT NULL,
         created_by BIGINT UNSIGNED NULL,
@@ -431,6 +454,9 @@ const db = {
     }
     if (!columnNames.has("episode_number")) {
       await pool.query("ALTER TABLE media_links ADD COLUMN episode_number SMALLINT UNSIGNED NULL");
+    }
+    if (!columnNames.has("adblock_mode")) {
+      await pool.query("ALTER TABLE media_links ADD COLUMN adblock_mode ENUM('auto', 'on', 'off') NOT NULL DEFAULT 'auto'");
     }
     const [mediaLinkIndexes] = await pool.query("SHOW INDEX FROM media_links");
     if (!mediaLinkIndexes.some((index) => index.Key_name === "media_links_episode_idx")) {

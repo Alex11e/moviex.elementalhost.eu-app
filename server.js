@@ -8,6 +8,7 @@ const path = require("node:path");
 const { promisify } = require("node:util");
 const express = require("express");
 const { rateLimit } = require("express-rate-limit");
+const nodemailer = require("nodemailer");
 const db = require("./db");
 
 const app = express();
@@ -39,6 +40,33 @@ const USER_SESSION_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_MAX_AGE = 365 * 24 * 60 * 60 * 1000;
 const DEVICE_SESSION_MAX_AGE = 365 * 24 * 60 * 60 * 1000;
 const scrypt = promisify(crypto.scrypt);
+const SMTP_HOST = (process.env.SMTP_HOST || "").trim();
+const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
+const SMTP_SECURE = /^(1|true|yes)$/i.test(process.env.SMTP_SECURE || "");
+const SMTP_USER = (process.env.SMTP_USER || "").trim();
+const SMTP_PASS = process.env.SMTP_PASS || "";
+const SMTP_FROM = (process.env.SMTP_FROM || SMTP_USER).trim();
+const TURNSTILE_SITE_KEY = (process.env.TURNSTILE_SITE_KEY || "").trim();
+const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY || "";
+const TURNSTILE_REQUIRED = /^(1|true|yes)$/i.test(process.env.TURNSTILE_REQUIRED || "");
+const MAINTENANCE_ACTIVE = /^(1|true|yes)$/i.test(process.env.MAINTENANCE_ACTIVE || "");
+const MAINTENANCE_MESSAGE = (process.env.MAINTENANCE_MESSAGE || "A weboldal karbantartás alatt áll.").trim();
+let PUBLIC_ANNOUNCEMENTS = [];
+try {
+  PUBLIC_ANNOUNCEMENTS = JSON.parse(process.env.PUBLIC_ANNOUNCEMENTS || "[]");
+  if (!Array.isArray(PUBLIC_ANNOUNCEMENTS)) PUBLIC_ANNOUNCEMENTS = [];
+} catch {
+  PUBLIC_ANNOUNCEMENTS = [];
+  logServerEvent("warn", "public_announcements_invalid", { reason: "PUBLIC_ANNOUNCEMENTS is not valid JSON" });
+}
+const smtpTransport = SMTP_HOST && SMTP_USER && SMTP_PASS
+  ? nodemailer.createTransport({
+      host: SMTP_HOST,
+      port: SMTP_PORT,
+      secure: SMTP_SECURE,
+      auth: { user: SMTP_USER, pass: SMTP_PASS }
+    })
+  : null;
 const artworkCache = new Map();
 const STATIC_FILES = new Map([
   ["/", "index.html"],
@@ -48,7 +76,14 @@ const STATIC_FILES = new Map([
   ["/styles.css", "styles.css"],
   ["/manifest.webmanifest", "manifest.webmanifest"],
   ["/service-worker.js", "service-worker.js"],
-  ["/icon.svg", "icon.svg"]
+  ["/icon.svg", "icon.svg"],
+  ["/js/passkey-utils.js", "js/passkey-utils.js"],
+  ["/js/maintenance.js", "js/maintenance.js"],
+  ["/js/site-announcements.js", "js/site-announcements.js"],
+  ["/js/turnstile.js", "js/turnstile.js"],
+  ["/js/support-chat-widget.js", "js/support-chat-widget.js"],
+  ["/js/support-chat.js", "js/support-chat.js"],
+  ["/js/support-chat.css", "js/support-chat.css"]
 ]);
 const GENRES = {
   12: "Kaland",
@@ -550,6 +585,48 @@ function parseVideoSource(value) {
     ? "video"
     : "iframe";
   return { playerType, url: url.toString() };
+}
+
+function inferVideoSourceLabel(value) {
+  if (typeof value !== "string" || !value.trim()) return "Lejátszás";
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return "Lejátszás";
+  }
+  const host = url.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+  const knownLabels = new Map([
+    ["videa.hu", "Videa"],
+    ["voe.sx", "VOE"],
+    ["youtube.com", "YouTube"],
+    ["youtube-nocookie.com", "YouTube"],
+    ["youtu.be", "YouTube"]
+  ]);
+  for (const [domain, label] of knownLabels) {
+    if (host === domain || host.endsWith(`.${domain}`)) return label;
+  }
+  const parts = host.split(".");
+  const name = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+  return name ? name.charAt(0).toUpperCase() + name.slice(1) : "Lejátszás";
+}
+
+function inferAdblockMode(value) {
+  if (typeof value !== "string") return "auto";
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return "auto";
+  }
+  const host = url.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+  if (host === "videa.hu" || host.endsWith(".videa.hu")) return "on";
+  if (host === "voe.sx" || host.endsWith(".voe.sx")) return "off";
+  return "off";
+}
+
+function normalizeAdblockMode(value, url) {
+  return ["auto", "on", "off"].includes(value) ? value : inferAdblockMode(url);
 }
 
 const VIDEA_ORIGIN = "https://videa.hu";
@@ -1098,11 +1175,11 @@ async function importVideaChannel(channelUrl, adminId, startPage, requestId) {
       try {
         await db.run(`
           INSERT INTO media_links
-            (media_type, tmdb_id, season_number, episode_number, title, label, url, player_type, url_hash, created_at, created_by)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (media_type, tmdb_id, season_number, episode_number, title, label, url, player_type, adblock_mode, url_hash, created_at, created_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [
           group.mediaType, title.tmdbId, seasonNumber, episodeNumber, title.title, "Videa",
-          source.url, source.playerType, urlHash, new Date().toISOString(), adminId
+          source.url, source.playerType, "on", urlHash, new Date().toISOString(), adminId
         ]);
         imported++;
       } catch (error) {
@@ -1424,21 +1501,21 @@ app.get("/api/video-links/:mediaType/:tmdbId", async (request, response) => {
       return response.status(400).json({ code: "invalid_episode", message: "Érvénytelen évad- vagy epizódszám." });
     }
     links = await db.all(`
-      SELECT id, label, player_type, url, season_number, episode_number
+      SELECT id, label, player_type, url, adblock_mode, season_number, episode_number
       FROM media_links
       WHERE media_type = ? AND tmdb_id = ? AND season_number = ? AND episode_number = ?
       ORDER BY id
     `, [mediaType, tmdbId, seasonNumber, episodeNumber]);
   } else if (request.query.scope === "title") {
     links = await db.all(`
-      SELECT id, label, player_type, url, season_number, episode_number
+      SELECT id, label, player_type, url, adblock_mode, season_number, episode_number
       FROM media_links
       WHERE media_type = ? AND tmdb_id = ? AND season_number IS NULL
       ORDER BY id
     `, [mediaType, tmdbId]);
   } else {
     links = await db.all(`
-      SELECT id, label, player_type, url, season_number, episode_number
+      SELECT id, label, player_type, url, adblock_mode, season_number, episode_number
       FROM media_links
       WHERE media_type = ? AND tmdb_id = ?
       ORDER BY id
@@ -1452,7 +1529,78 @@ app.get("/api/auth/me", (request, response) => {
 });
 
 app.get("/api/public-config", (request, response) => {
-  response.json({ publicBaseUrl: PUBLIC_BASE_URL });
+  response.json({
+    publicBaseUrl: PUBLIC_BASE_URL,
+    turnstile: {
+      required: TURNSTILE_REQUIRED,
+      enabled: Boolean(TURNSTILE_SITE_KEY && TURNSTILE_SECRET_KEY),
+      siteKey: TURNSTILE_SITE_KEY
+    }
+  });
+});
+
+app.get("/api/public-maintenance", (request, response) => {
+  response.json({ active: MAINTENANCE_ACTIVE, message: MAINTENANCE_MESSAGE });
+});
+
+app.get("/api/public-announcements", (request, response) => {
+  const announcements = PUBLIC_ANNOUNCEMENTS
+    .filter((item) => item && Number.isSafeInteger(Number(item.id)) && typeof item.title === "string" && typeof item.message === "string")
+    .map((item) => ({
+      id: Number(item.id),
+      title: item.title,
+      message: item.message,
+      kind: ["info", "success", "warning", "critical"].includes(item.kind) ? item.kind : "info",
+      linkUrl: typeof item.linkUrl === "string" ? item.linkUrl : "",
+      linkLabel: typeof item.linkLabel === "string" ? item.linkLabel : "",
+      updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : String(item.id)
+    }));
+  response.json({ announcements });
+});
+
+async function verifyTurnstile(token, request) {
+  if (!TURNSTILE_REQUIRED) return;
+  if (!TURNSTILE_SECRET_KEY) throw Object.assign(new Error("A CAPTCHA ellenőrzés nincs konfigurálva."), { status: 503 });
+  if (typeof token !== "string" || !token) throw Object.assign(new Error("Végezd el a biztonsági ellenőrzést."), { status: 400 });
+  const params = new URLSearchParams({
+    secret: TURNSTILE_SECRET_KEY,
+    response: token
+  });
+  const ip = request.ip;
+  if (ip) params.set("remoteip", ip);
+  const result = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: params
+  });
+  const data = await result.json();
+  if (!result.ok || data.success !== true) {
+    throw Object.assign(new Error("A biztonsági ellenőrzés nem sikerült."), { status: 400 });
+  }
+}
+
+app.post("/api/support/chat", authRateLimit, async (request, response, next) => {
+  const message = typeof request.body?.message === "string" ? request.body.message.trim() : "";
+  if (!message) return response.status(400).json({ code: "invalid_message", message: "Írj be egy kérdést." });
+  try {
+    await verifyTurnstile(request.body?.turnstileToken, request);
+  } catch (error) {
+    return response.status(error.status || 400).json({ code: "turnstile_failed", message: error.message });
+  }
+  const normalized = message.toLowerCase();
+  let answer;
+  if (/jelsz|elfelejt/.test(normalized)) {
+    answer = "A belépőablakban válaszd az „Elfelejtett jelszó” lehetőséget. Add meg az e-mailcímedet, majd a visszaállító linket az e-mailedben találod.";
+  } else if (/tv|páros|pair/.test(normalized)) {
+    answer = "TV-n nyisd meg a /tv oldalt, a megjelenő kódot pedig egy bejelentkezett MovieX-fiók TV összekapcsolása menüpontjában add meg.";
+  } else if (/belép|bejelentkez|regisztr/.test(normalized)) {
+    answer = "A profilmenüben a Belépés / regisztráció lehetőséggel használhatod a fiókot. A regisztrációhoz legalább 12 karakteres jelszó szükséges.";
+  } else if (/android|apk|telefon|tv/.test(normalized)) {
+    answer = "Az Android APK a GitHub Release oldaláról telepíthető. Android TV-n a /tv párosítási útvonal indulhat.";
+  } else {
+    answer = "Ezt a kérdést a helyi segéd nem tudta biztosan megválaszolni. Ellenőrizd a fiók-, párosítási vagy jelszóbeállításokat, vagy írd meg részletesebben a problémát.";
+  }
+  response.json({ answer });
 });
 
 app.post("/api/devices/pairing", pairingCreateRateLimit, async (request, response) => {
@@ -1878,6 +2026,7 @@ app.post("/api/auth/register", authRateLimit, async (request, response, next) =>
   }
 
   try {
+    await verifyTurnstile(body.turnstileToken, request);
     const { salt, hash } = await passwordHash(password);
     await db.run(`
       INSERT INTO users (email, password_salt, password_hash, role, created_at)
@@ -1900,6 +2049,7 @@ app.post("/api/auth/login", authRateLimit, async (request, response, next) => {
   const password = typeof body.password === "string" ? body.password : "";
 
   try {
+    await verifyTurnstile(body.turnstileToken, request);
     const user = await db.get("SELECT * FROM users WHERE email = ?", [email]);
     if (!user || !password || !(await verifyPassword(password, user.password_salt, user.password_hash))) {
       return response.status(401).json({ code: "invalid_credentials", message: "Hibás e-mail-cím vagy jelszó." });
@@ -1918,6 +2068,89 @@ app.post("/api/auth/logout", async (request, response, next) => {
     }
     response.clearCookie(SESSION_COOKIE, cookieOptions());
     response.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth/passkey/login-options", (request, response) => {
+  response.status(503).json({
+    code: "passkey_not_configured",
+    message: "A passkey bejelentkezés szerveroldali WebAuthn-végpontjai még nincs bekötve."
+  });
+});
+
+app.post("/api/auth/password-reset/request", authRateLimit, async (request, response, next) => {
+  const email = typeof request.body?.email === "string" ? request.body.email.trim().toLowerCase() : "";
+  const genericMessage = "Ha létezik ilyen fiók, küldtünk rá jelszó-visszaállító e-mailt.";
+
+  try {
+    await verifyTurnstile(request.body?.turnstileToken, request);
+    if (validEmail(email)) {
+      const user = await db.get("SELECT id, email FROM users WHERE email = ?", [email]);
+      if (user) {
+        await db.run("DELETE FROM password_resets WHERE user_id = ?", [user.id]);
+        const rawToken = crypto.randomBytes(32).toString("hex");
+        const tokenHash = hashSessionToken(rawToken);
+        const expiresAt = Date.now() + 60 * 60 * 1000;
+        await db.run(
+          "INSERT INTO password_resets (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+          [tokenHash, user.id, expiresAt, new Date().toISOString()]
+        );
+
+        if (smtpTransport) {
+          const resetUrl = new URL("/", PUBLIC_BASE_URL || `${request.protocol}://${request.get("host")}`);
+          resetUrl.searchParams.set("passwordReset", rawToken);
+          await smtpTransport.sendMail({
+            from: SMTP_FROM,
+            to: user.email,
+            subject: "MovieX jelszó-visszaállítás",
+            text: `A jelszó-visszaállítási link 1 óráig érvényes:\n${resetUrl.href}\n\nHa nem te kérted, hagyd figyelmen kívül ezt az üzenetet.`,
+            html: `<p>A jelszó-visszaállítási link 1 óráig érvényes.</p><p><a href="${resetUrl.href}">Jelszó visszaállítása</a></p><p>Ha nem te kérted, hagyd figyelmen kívül ezt az üzenetet.</p>`
+          });
+        } else {
+          logServerEvent("warn", "password_reset_mail_not_sent", { reason: "SMTP not configured", userId: user.id });
+        }
+      }
+    }
+    response.json({ ok: true, message: genericMessage });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth/password-reset/confirm", authRateLimit, async (request, response, next) => {
+  const token = typeof request.body?.token === "string" ? request.body.token : "";
+  const password = typeof request.body?.password === "string" ? request.body.password : "";
+  if (!/^[0-9a-f]{64}$/i.test(token)) {
+    return response.status(400).json({ code: "invalid_reset_token", message: "Érvénytelen vagy lejárt visszaállító link." });
+  }
+  if (password.length < 12 || password.length > 128) {
+    return response.status(400).json({ code: "invalid_password", message: "A jelszó 12–128 karakter hosszú legyen." });
+  }
+
+  try {
+    await verifyTurnstile(request.body?.turnstileToken, request);
+    const tokenHash = hashSessionToken(token);
+    const reset = await db.get(
+      "SELECT user_id, expires_at FROM password_resets WHERE token_hash = ?",
+      [tokenHash]
+    );
+    if (!reset || Number(reset.expires_at) <= Date.now()) {
+      if (reset) await db.run("DELETE FROM password_resets WHERE token_hash = ?", [tokenHash]);
+      return response.status(410).json({ code: "reset_expired", message: "A visszaállító link lejárt vagy már felhasználták." });
+    }
+
+    const { salt, hash } = await passwordHash(password);
+    await db.transaction(async (transaction) => {
+      await transaction.run(
+        "UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?",
+        [salt, hash, reset.user_id]
+      );
+      await transaction.run("DELETE FROM password_resets WHERE user_id = ?", [reset.user_id]);
+      await transaction.run("DELETE FROM sessions WHERE user_id = ?", [reset.user_id]);
+    });
+    response.json({ ok: true, message: "A jelszó sikeresen megváltozott. Most már be tudsz lépni az új jelszóval." });
   } catch (error) {
     next(error);
   }
@@ -2722,14 +2955,14 @@ app.get("/api/admin/video-links", requireAdmin, async (request, response) => {
       return response.status(400).json({ code: "invalid_episode", message: "Érvénytelen évad- vagy epizódszám." });
     }
     links = await db.all(`
-      SELECT id, label, player_type, url, season_number, episode_number, created_at
+      SELECT id, label, player_type, url, adblock_mode, season_number, episode_number, created_at
       FROM media_links
       WHERE media_type = ? AND tmdb_id = ? AND season_number = ? AND episode_number = ?
       ORDER BY id DESC
     `, [mediaType, tmdbId, seasonNumber, episodeNumber]);
   } else {
     links = await db.all(`
-      SELECT id, label, player_type, url, season_number, episode_number, created_at
+      SELECT id, label, player_type, url, adblock_mode, season_number, episode_number, created_at
       FROM media_links
       WHERE media_type = ? AND tmdb_id = ?
       ORDER BY id DESC
@@ -2738,12 +2971,68 @@ app.get("/api/admin/video-links", requireAdmin, async (request, response) => {
   response.json({ links });
 });
 
+app.get("/api/admin/source-directory", requireAdmin, async (request, response, next) => {
+  try {
+    const sources = await db.all(`
+      SELECT id, media_type, tmdb_id, season_number, episode_number, title, label, url, player_type, adblock_mode, created_at
+      FROM media_links
+      ORDER BY title, id DESC
+    `);
+    response.json({ sources });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/admin/source-directory/normalize", requireAdmin, async (request, response, next) => {
+  try {
+    const sources = await db.all(`
+      SELECT id, media_type, tmdb_id, season_number, episode_number, title, url
+      FROM media_links
+      ORDER BY id
+    `);
+    let normalized = 0;
+    let skipped = 0;
+    for (const sourceRow of sources) {
+      const source = parseVideoSource(sourceRow.url);
+      if (!source) {
+        skipped++;
+        continue;
+      }
+      const label = inferVideoSourceLabel(source.url);
+      const hashInput = sourceRow.season_number === null
+        ? source.url
+        : `${source.url}\0${sourceRow.season_number}\0${sourceRow.episode_number}`;
+      const urlHash = crypto.createHash("sha256").update(hashInput).digest("hex");
+      try {
+        await db.run(
+          "UPDATE media_links SET url = ?, player_type = ?, label = ?, adblock_mode = 'auto', url_hash = ? WHERE id = ?",
+          [source.url, source.playerType, label, urlHash, sourceRow.id]
+        );
+        normalized++;
+      } catch (error) {
+        if (error.code === "SQLITE_CONSTRAINT_UNIQUE" || error.code === "ER_DUP_ENTRY") {
+          skipped++;
+          continue;
+        }
+        throw error;
+      }
+    }
+    response.json({ ok: true, normalized, skipped });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.post("/api/admin/video-links", requireAdmin, async (request, response, next) => {
   const body = request.body || {};
   const mediaType = body.mediaType;
   const tmdbId = Number(body.tmdbId);
   const title = typeof body.title === "string" ? body.title.trim() : "";
-  const label = typeof body.label === "string" && body.label.trim() ? body.label.trim() : "Lejátszás";
+  const label = typeof body.label === "string" && body.label.trim()
+    ? body.label.trim()
+    : inferVideoSourceLabel(body.url);
+  const adblockMode = normalizeAdblockMode(body.adblockMode, body.url);
   const hasSeason = body.seasonNumber !== undefined && body.seasonNumber !== null;
   const hasEpisode = body.episodeNumber !== undefined && body.episodeNumber !== null;
   const seasonNumber = hasSeason ? Number(body.seasonNumber) : null;
@@ -2765,11 +3054,11 @@ app.post("/api/admin/video-links", requireAdmin, async (request, response, next)
   try {
     const result = await db.run(`
       INSERT INTO media_links
-        (media_type, tmdb_id, season_number, episode_number, title, label, url, player_type, url_hash, created_at, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (media_type, tmdb_id, season_number, episode_number, title, label, url, player_type, adblock_mode, url_hash, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       mediaType, tmdbId, seasonNumber, episodeNumber, title, label, source.url, source.playerType,
-      urlHash, new Date().toISOString(), request.user.id
+      adblockMode, urlHash, new Date().toISOString(), request.user.id
     ]);
     response.status(201).json({
       link: {
@@ -2781,7 +3070,8 @@ app.post("/api/admin/video-links", requireAdmin, async (request, response, next)
         title,
         label,
         url: source.url,
-        playerType: source.playerType
+        playerType: source.playerType,
+        adblockMode
       }
     });
   } catch (error) {
@@ -2796,7 +3086,10 @@ app.patch("/api/admin/video-links/:id", requireAdmin, async (request, response, 
   const id = Number(request.params.id);
   const body = request.body || {};
   const source = parseVideoSource(body.url);
-  const label = typeof body.label === "string" && body.label.trim() ? body.label.trim() : "Lejátszás";
+  const label = typeof body.label === "string" && body.label.trim()
+    ? body.label.trim()
+    : inferVideoSourceLabel(body.url);
+  const adblockMode = normalizeAdblockMode(body.adblockMode, body.url);
   if (!Number.isSafeInteger(id) || id < 1 || !source || label.length > 100) {
     return response.status(400).json({ code: "invalid_video_link", message: "Adj meg egy érvényes HTTPS-linket és legfeljebb 100 karakteres nevet." });
   }
@@ -2816,8 +3109,8 @@ app.patch("/api/admin/video-links/:id", requireAdmin, async (request, response, 
       : `${source.url}\0${existing.season_number}\0${existing.episode_number}`;
     const urlHash = crypto.createHash("sha256").update(hashInput).digest("hex");
     await db.run(
-      "UPDATE media_links SET url = ?, player_type = ?, label = ?, url_hash = ? WHERE id = ?",
-      [source.url, source.playerType, label, urlHash, id]
+      "UPDATE media_links SET url = ?, player_type = ?, label = ?, adblock_mode = ?, url_hash = ? WHERE id = ?",
+      [source.url, source.playerType, label, adblockMode, urlHash, id]
     );
     response.json({ ok: true });
   } catch (error) {

@@ -8,7 +8,13 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" href="./icon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./js/support-chat.css">
     <title>MovieX — filmek, amik megtalálnak</title>
+    <script src="./js/passkey-utils.js" defer></script>
+    <script src="./js/turnstile.js" defer></script>
+    <script src="./js/support-chat-widget.js" defer></script>
+    <script src="./js/support-chat.js" defer></script>
+    <script src="./js/maintenance.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body>
@@ -293,9 +299,43 @@
             <label for="auth-confirm-password">Jelszó megerősítése</label>
             <input id="auth-confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128">
           </div>
+          <div data-turnstile-wrapper hidden>
+            <div data-turnstile-action="auth"></div>
+            <small data-turnstile-status></small>
+          </div>
           <p class="form-error" id="auth-error" role="alert" hidden></p>
           <button class="button button-primary auth-submit" id="auth-submit" type="submit">Belépés</button>
+          <button type="button" class="button button-quiet auth-secondary" id="auth-passkey">Belépés passkeyvel</button>
+          <button type="button" class="button button-quiet auth-secondary" id="auth-tv-pair">TV összekapcsolása</button>
+          <button type="button" class="button button-quiet auth-secondary" id="auth-support">Segítség / ügyfélszolgálat</button>
+          <button type="button" class="auth-forgot" id="auth-forgot">Elfelejtett jelszó</button>
           <p class="form-hint">A regisztrációhoz legalább 12 karakteres jelszó szükséges.</p>
+        </form>
+        <form id="password-reset-request-form" hidden>
+          <label for="password-reset-email">E-mail-cím</label>
+          <input id="password-reset-email" type="email" autocomplete="email" maxlength="254" required>
+          <div data-turnstile-wrapper hidden>
+            <div data-turnstile-action="password-reset-request"></div>
+            <small data-turnstile-status></small>
+          </div>
+          <p class="form-error" id="password-reset-request-error" role="alert" hidden></p>
+          <p class="form-success" id="password-reset-request-success" role="status" hidden></p>
+          <button class="button button-primary" id="password-reset-request-submit" type="submit">Visszaállító link küldése</button>
+          <button type="button" class="auth-forgot" id="password-reset-request-back">Vissza a belépéshez</button>
+        </form>
+        <form id="password-reset-confirm-form" hidden>
+          <input id="password-reset-token" type="hidden">
+          <label for="password-reset-password">Új jelszó</label>
+          <input id="password-reset-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+          <label for="password-reset-password-confirm">Új jelszó megerősítése</label>
+          <input id="password-reset-password-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+          <div data-turnstile-wrapper hidden>
+            <div data-turnstile-action="password-reset-confirm"></div>
+            <small data-turnstile-status></small>
+          </div>
+          <p class="form-error" id="password-reset-confirm-error" role="alert" hidden></p>
+          <p class="form-success" id="password-reset-confirm-success" role="status" hidden></p>
+          <button class="button button-primary" id="password-reset-confirm-submit" type="submit">Jelszó megváltoztatása</button>
         </form>
       </div>
     </dialog>
@@ -363,6 +403,11 @@
       <div class="admin-content">
         <p class="eyebrow">MOVIEX · ADMIN</p>
         <h2>Admin panel</h2>
+        <nav class="admin-section-nav" aria-label="Admin menüpontok">
+          <button type="button" class="button button-quiet" data-admin-section="accounts">Fiókok</button>
+          <button type="button" class="button button-quiet" data-admin-section="requests">Filmkérések</button>
+          <button type="button" class="button button-primary" data-admin-section="sources">Források és tömeges kezelés</button>
+        </nav>
         <div class="admin-stats">
           <div><span>Felhasználók</span><strong id="admin-total-users">—</strong></div>
           <div><span>Adminok</span><strong id="admin-total-admins">—</strong></div>
@@ -500,10 +545,48 @@
               <input id="media-source-label" maxlength="100" placeholder="Forrás neve">
               <label class="sr-only" for="media-source-url">Lejátszási forrás URL-je</label>
               <input id="media-source-url" type="url" maxlength="2048" placeholder="https://…" required>
+              <label for="media-adblock-mode">Adblock
+                <select id="media-adblock-mode">
+                  <option value="auto">Automata észlelés</option>
+                  <option value="on">Bekapcsolva</option>
+                  <option value="off">Kikapcsolva</option>
+                </select>
+              </label>
+              <small id="media-adblock-detected" class="media-adblock-detected" aria-live="polite"></small>
               <button id="media-link-submit" class="button button-primary" type="submit">Epizódlink mentése</button>
             </form>
             <div class="media-link-rows" id="media-link-rows"></div>
           </div>
+        </section>
+        <section id="source-directory-panel" class="admin-media-manager source-directory-panel" aria-labelledby="source-directory-title" hidden>
+          <div class="admin-table-heading">
+            <h3 id="source-directory-title">Összes forrás</h3>
+            <button type="button" class="button button-quiet" id="refresh-source-directory">Frissítés</button>
+          </div>
+          <p class="source-directory-help">Itt minden mentett forrás forrásneve, linkje, adblock-beállítása és címkapcsolata látható. Több sort egyszerre adhatsz hozzá a címhez tartozó tömeges mezőben.</p>
+          <div id="source-directory-list" class="source-directory-list" aria-live="polite"></div>
+          <h4>Automata átalakító</h4>
+          <p>Az automata átalakító minden linket újra ellenőriz, javítja a forrásnevet és a URL-t, és az adblockot automata üzemmódra állítja. A végső adblock-viselkedést a domain észlelése dönti el (Videa: ajánlott bekapcsolva, VOE és egyéb: kikapcsolva).</p>
+          <button type="button" class="button button-primary" id="normalize-all-sources">Összes forrás automata átalakítása</button>
+          <p class="form-error" id="source-directory-error" role="alert" hidden></p>
+          <h4>Több forrás hozzáadása</h4>
+          <form id="bulk-source-form" class="bulk-source-form">
+            <label for="bulk-source-title">Cím
+              <select id="bulk-source-title" required></select>
+            </label>
+            <div id="bulk-source-tv-fields" hidden>
+              <label for="bulk-source-season">Évad
+                <select id="bulk-source-season"></select>
+              </label>
+              <label for="bulk-source-episode">Epizód
+                <select id="bulk-source-episode"></select>
+              </label>
+            </div>
+            <label for="bulk-source-lines">Források (soronként: URL | forrásnév | auto/on/off)
+              <textarea id="bulk-source-lines" rows="8" placeholder="https://videa.hu/videok/...&#10;https://voe.sx/... | VOE | off" required></textarea>
+            </label>
+            <button class="button button-primary" type="submit">Összes hozzáadása</button>
+          </form>
         </section>
       </div>
     </dialog>

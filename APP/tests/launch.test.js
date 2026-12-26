@@ -20,6 +20,25 @@ test("Android TV launches the pairing route", () => {
     destinationFor("Mozilla/5.0 (Linux; Android 12; AFTMM Build/TV; wv)"),
     "https://moviex.elementalhost.eu/tv"
   );
+  assert.equal(
+    destinationFor("Mozilla/5.0 (Linux; Android 11; SHIELD Android TV; wv)"),
+    "https://moviex.elementalhost.eu/tv"
+  );
+});
+
+test("Streaming boxes launch the pairing route", () => {
+  const boxes = [
+    "Mozilla/5.0 (Linux; Android 12; Chromecast with Google TV) AppleWebKit/537.36",
+    "Mozilla/5.0 (Linux; Android 11; MI Box 4) AppleWebKit/537.36",
+    "Mozilla/5.0 (Linux; Android 9; Xiaomi TV Box) AppleWebKit/537.36",
+    "Mozilla/5.0 (Linux; Android 11; NVIDIA SHIELD TV) AppleWebKit/537.36",
+    "Mozilla/5.0 (Linux; Android 9; Fire TV Stick) AppleWebKit/537.36",
+    "Mozilla/5.0 (Linux; Android 9; H96 Max) AppleWebKit/537.36",
+    "Mozilla/5.0 (Linux; Android 11; ONN 4K) AppleWebKit/537.36"
+  ];
+  for (const userAgent of boxes) {
+    assert.equal(destinationFor(userAgent), "https://moviex.elementalhost.eu/tv");
+  }
 });
 
 test("Android phones and desktop computers launch the regular website", () => {

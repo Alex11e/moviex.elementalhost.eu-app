@@ -2,13 +2,28 @@
 <html lang="hu">
   <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#101116">
     <title>MovieX Connect</title>
     <script src="./launch.js" defer></script>
+    <style>
+      html, body { margin: 0; min-height: 100%; background: #101116; color: #fff; }
+      body { display: grid; place-items: center; min-height: 100dvh; font-family: system-ui, sans-serif; text-align: center; }
+      .launcher { max-width: 30rem; padding: max(1.5rem, env(safe-area-inset-top)) 1.5rem max(1.5rem, env(safe-area-inset-bottom)); }
+      .launcher a { color: #c5f36b; }
+      .android-tv { font-size: 1.25rem; }
+      .android-tv .launcher { max-width: 52rem; }
+      .android-tv .launcher a { display: inline-block; min-width: 16rem; margin: .25rem; padding: 1rem 1.25rem; border: 2px solid #c5f36b55; border-radius: .75rem; text-decoration: none; }
+      .android-tv .launcher a:focus { outline: 4px solid #fff; outline-offset: 4px; }
+      .android-phone .launcher { width: min(100%, 32rem); box-sizing: border-box; }
+      @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+    </style>
   </head>
   <body>
-    <p>Kapcsolódás a MovieX weboldalhoz…</p>
-    <p><a href="https://moviex.elementalhost.eu/">MovieX megnyitása</a></p>
-    <p><a href="https://moviex.elementalhost.eu/tv">TV párosítás</a></p>
+    <main class="launcher">
+      <p>Kapcsolódás a MovieX weboldalhoz…</p>
+      <p><a href="https://moviex.elementalhost.eu/">MovieX megnyitása</a></p>
+      <p><a href="https://moviex.elementalhost.eu/tv">TV párosítás</a></p>
+    </main>
   </body>
 </html>

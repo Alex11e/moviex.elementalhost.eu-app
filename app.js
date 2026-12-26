@@ -83,6 +83,7 @@ let selectedConnectDevice = localStorage.getItem(CONNECT_DEVICE_KEY) || "";
 let tvDeviceId = null;
 let tvDevicePollTimer = null;
 let tvDevicePollBusy = false;
+let tvPairRequestedAfterLogin = false;
 const artworkRequests = new Map();
 let artworkObserver;
 const requestStatusLabels = {
@@ -1121,7 +1122,8 @@ async function shareCurrentEpisode() {
 function setAuthMode(mode) {
   authMode = mode;
   const registering = mode === "register";
-  document.querySelector("#auth-title").textContent = registering ? "Fiók létrehozása" : "Belépés";
+  const resetting = mode === "reset";
+  document.querySelector("#auth-title").textContent = resetting ? "Jelszó visszaállítása" : (registering ? "Fiók létrehozása" : "Belépés");
   document.querySelector("#auth-submit").textContent = registering ? "Regisztráció" : "Belépés";
   document.querySelector("#confirm-password-field").hidden = !registering;
   document.querySelector("#auth-confirm-password").required = registering;
@@ -1129,14 +1131,28 @@ function setAuthMode(mode) {
   document.querySelectorAll("[data-auth-mode]").forEach((button) => {
     button.classList.toggle("is-selected", button.dataset.authMode === mode);
   });
+  document.querySelector(".auth-tabs").hidden = resetting;
+  document.querySelector("#auth-form").hidden = resetting;
+  document.querySelector("#password-reset-request-form").hidden = !resetting;
+  document.querySelector("#password-reset-confirm-form").hidden = true;
   document.querySelector("#auth-error").hidden = true;
 }
 
 function openAuthDialog(mode = "login") {
   setAuthMode(mode);
-  document.querySelector("#auth-form").reset();
+  if (mode !== "reset") document.querySelector("#auth-form").reset();
   document.querySelector("#auth-dialog").showModal();
-  document.querySelector("#auth-email").focus();
+  (mode === "reset" ? document.querySelector("#password-reset-email") : document.querySelector("#auth-email")).focus();
+}
+
+function openPasswordResetConfirm(token) {
+  setAuthMode("reset");
+  document.querySelector("#password-reset-request-form").hidden = true;
+  document.querySelector("#password-reset-confirm-form").hidden = false;
+  document.querySelector("#password-reset-token").value = token;
+  document.querySelector("#auth-title").textContent = "Új jelszó beállítása";
+  document.querySelector("#auth-dialog").showModal();
+  document.querySelector("#password-reset-password").focus();
 }
 
 async function loadAccountState() {
@@ -1441,6 +1457,122 @@ async function loadAdminCatalogTitles() {
   } catch (requestError) {
     error.textContent = requestError.message;
     error.hidden = false;
+  }
+}
+
+async function openSourceDirectory() {
+  const panel = document.querySelector("#source-directory-panel");
+  panel.hidden = false;
+  panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  await loadSourceDirectory();
+  populateBulkSourceTitles();
+}
+
+async function loadSourceDirectory() {
+  const error = document.querySelector("#source-directory-error");
+  error.hidden = true;
+  try {
+    const result = await requestApi("/admin/source-directory");
+    const list = document.querySelector("#source-directory-list");
+    list.replaceChildren();
+    if (!result.sources.length) {
+      list.textContent = "Még nincs mentett forrás.";
+      return;
+    }
+    for (const source of result.sources) {
+      const row = document.createElement("div");
+      row.className = "source-directory-row";
+      const title = document.createElement("small");
+      title.textContent = `${source.title}${source.season_number === null ? "" : ` · ${source.season_number}. évad ${source.episode_number}. epizód`}`;
+      const label = document.createElement("input");
+      label.value = source.label;
+      label.maxLength = 100;
+      label.dataset.sourceDirectoryLabel = String(source.id);
+      const url = document.createElement("input");
+      url.type = "url";
+      url.value = source.url;
+      url.dataset.sourceDirectoryUrl = String(source.id);
+      const adblock = document.createElement("select");
+      adblock.dataset.sourceDirectoryAdblock = String(source.id);
+      for (const [value, text] of [["auto", "Automata"], ["on", "Adblock be"], ["off", "Adblock ki"]]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = text;
+        adblock.append(option);
+      }
+      adblock.value = source.adblock_mode || "auto";
+      const save = document.createElement("button");
+      save.type = "button";
+      save.className = "button button-quiet";
+      save.textContent = "Mentés";
+      save.dataset.saveSourceDirectory = String(source.id);
+      row.append(title, label, url, adblock, save);
+      list.append(row);
+    }
+  } catch (requestError) {
+    error.textContent = requestError.message;
+    error.hidden = false;
+  }
+}
+
+function populateBulkSourceTitles() {
+  const select = document.querySelector("#bulk-source-title");
+  select.replaceChildren();
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "Válassz címhez tartozó adatlapot";
+  select.append(placeholder);
+  for (const film of adminCatalogTitles) {
+    const option = document.createElement("option");
+    option.value = film.key;
+    option.textContent = `${film.title} · ${film.mediaType === "tv" ? "Sorozat" : "Film"}`;
+    select.append(option);
+  }
+}
+
+async function populateBulkSourceTvFields(film) {
+  const fields = document.querySelector("#bulk-source-tv-fields");
+  const seasonSelect = document.querySelector("#bulk-source-season");
+  const episodeSelect = document.querySelector("#bulk-source-episode");
+  seasonSelect.replaceChildren();
+  episodeSelect.replaceChildren();
+  fields.hidden = film?.mediaType !== "tv";
+  if (film?.mediaType !== "tv") return;
+  let seasons = film.seasons || [];
+  if (!seasons.length) {
+    const details = await requestApi(`/details/tv/${encodeURIComponent(film.tmdbId)}`);
+    seasons = details.seasons || [];
+  }
+  for (const season of seasons) {
+    const option = document.createElement("option");
+    option.value = String(season.seasonNumber);
+    option.textContent = `${season.seasonNumber}. évad`;
+    seasonSelect.append(option);
+  }
+  await populateBulkSourceEpisodes(film, seasons[0]?.seasonNumber);
+}
+
+async function populateBulkSourceEpisodes(film, seasonNumber) {
+  const episodeSelect = document.querySelector("#bulk-source-episode");
+  episodeSelect.replaceChildren();
+  if (!film || film.mediaType !== "tv") return;
+  if (film.isCustom) {
+    const season = (film.seasons || []).find((item) => item.seasonNumber === Number(seasonNumber));
+    for (const episode of season?.episodes || []) {
+      const option = document.createElement("option");
+      option.value = String(episode.episodeNumber);
+      option.textContent = `${episode.episodeNumber}. ${episode.name || "Epizód"}`;
+      episodeSelect.append(option);
+    }
+    return;
+  }
+  const details = await requestApi(`/details/tv/${encodeURIComponent(film.tmdbId)}`);
+  const season = (details.seasons || []).find((item) => item.seasonNumber === Number(seasonNumber));
+  for (const episode of season?.episodes || []) {
+    const option = document.createElement("option");
+    option.value = String(episode.episodeNumber);
+    option.textContent = `${episode.episodeNumber}. ${episode.name || "Epizód"}`;
+    episodeSelect.append(option);
   }
 }
 
@@ -2081,6 +2213,16 @@ function renderAdminVideoLinks(links) {
     url.required = true;
     url.setAttribute("aria-label", `${link.label} forráslinkje`);
     url.dataset.editMediaLinkUrl = String(link.id);
+    const adblock = document.createElement("select");
+    adblock.setAttribute("aria-label", `${link.label} adblock beállítása`);
+    adblock.dataset.editMediaLinkAdblock = String(link.id);
+    for (const [value, text] of [["auto", "Automata"], ["on", "Adblock bekapcsolva"], ["off", "Adblock kikapcsolva"]]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      adblock.append(option);
+    }
+    adblock.value = link.adblock_mode || "auto";
     const update = document.createElement("button");
     update.type = "button";
     update.className = "button button-quiet";
@@ -2092,7 +2234,7 @@ function renderAdminVideoLinks(links) {
     remove.className = "button button-quiet";
     remove.textContent = "Eltávolítás";
     remove.dataset.deleteMediaLink = String(link.id);
-    row.append(info, url, update, remove);
+    row.append(info, url, adblock, update, remove);
     list.append(row);
   }
 }
@@ -2253,6 +2395,48 @@ function validateCatalogImageUrl(value, label) {
     throw new Error(`${label}: csak biztonságos HTTPS-link használható.`);
   }
   return url.href;
+}
+
+function inferVideoSourceLabel(value) {
+  if (typeof value !== "string" || !value.trim()) return "";
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return "";
+  }
+  const host = url.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+  const knownLabels = [
+    ["videa.hu", "Videa"],
+    ["voe.sx", "VOE"],
+    ["youtube.com", "YouTube"],
+    ["youtube-nocookie.com", "YouTube"],
+    ["youtu.be", "YouTube"]
+  ];
+  for (const [domain, label] of knownLabels) {
+    if (host === domain || host.endsWith(`.${domain}`)) return label;
+  }
+  const parts = host.split(".");
+  const name = parts.length >= 2 ? parts.at(-2) : parts[0];
+  return name ? name.charAt(0).toUpperCase() + name.slice(1) : host;
+}
+
+function videoSourcePolicy(value) {
+  if (typeof value !== "string") return { adBlock: "none", label: "" };
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return { adBlock: "none", label: inferVideoSourceLabel(value) };
+  }
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  const isVidea = host === "videa.hu" || host.endsWith(".videa.hu");
+  const isVoe = host === "voe.sx" || host.endsWith(".voe.sx");
+  return {
+    adBlock: isVidea ? "prefer" : "none",
+    label: inferVideoSourceLabel(value),
+    isVoe
+  };
 }
 
 function setCatalogEditorFields(film, creating = false) {
@@ -2761,10 +2945,24 @@ async function playWatchSource(index) {
   iframe.allowFullscreen = true;
   iframe.referrerPolicy = "no-referrer";
   iframe.loading = "eager";
+  const policy = videoSourcePolicy(url.href);
+  const adblockMode = link.adblock_mode || "auto";
+  const effectiveAdblock = adblockMode === "on" || (adblockMode === "auto" && policy.adBlock === "prefer");
+  if (effectiveAdblock) {
+    iframe.sandbox = "allow-scripts allow-same-origin allow-presentation allow-forms";
+    status.textContent = `${policy.label || "Forrás"}: adblock és felugró korlátozás bekapcsolva.`;
+  } else if (policy.isVoe) {
+    iframe.sandbox = "allow-scripts allow-same-origin allow-presentation allow-forms allow-popups allow-popups-to-escape-sandbox";
+  }
   iframe.addEventListener("load", () => {
+    if (effectiveAdblock) return;
     status.textContent = "Ha a lejátszó nem jelenik meg, vagy a webhely tiltja a beágyazást, javítsd a forráslinket az adminban.";
   }, { once: true });
-  status.textContent = "Külső lejátszó betöltése… Ha nem jelenik meg, javítsd a forráslinket az adminban.";
+  if (!effectiveAdblock) {
+    status.textContent = policy.isVoe
+      ? "VOE forrás: külső lejátszó felugró ablakai engedélyezettek."
+      : "Adblock kikapcsolva. Külső lejátszó betöltése…";
+  }
   frame.append(iframe);
   document.querySelector("#watch-fullscreen").disabled = false;
   document.querySelectorAll("[data-watch-source]").forEach((button) => {
@@ -3526,6 +3724,114 @@ document.querySelector("#refresh-admin").addEventListener("click", loadAdminPane
 document.querySelector("#refresh-requests").addEventListener("click", loadAdminRequests);
 document.querySelector("#refresh-admin-catalog").addEventListener("click", loadAdminCatalogTitles);
 document.querySelector("#admin-catalog-search").addEventListener("input", renderAdminCatalogTitles);
+document.querySelectorAll("[data-admin-section]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const section = button.dataset.adminSection;
+    if (section === "sources") {
+      void openSourceDirectory();
+      return;
+    }
+    const panel = section === "accounts"
+      ? document.querySelector(".admin-table-wrap")
+      : document.querySelector("#admin-requests-title")?.closest("section");
+    panel?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+});
+document.querySelector("#refresh-source-directory").addEventListener("click", loadSourceDirectory);
+document.querySelector("#normalize-all-sources").addEventListener("click", async () => {
+  const button = document.querySelector("#normalize-all-sources");
+  const error = document.querySelector("#source-directory-error");
+  error.hidden = true;
+  button.disabled = true;
+  try {
+    const result = await requestApi("/admin/source-directory/normalize", { method: "POST" });
+    showToast(`${result.normalized} forrás átalakítva${result.skipped ? `, ${result.skipped} kihagyva` : ""}.`);
+    await loadSourceDirectory();
+  } catch (requestError) {
+    error.textContent = requestError.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+});
+document.querySelector("#source-directory-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-save-source-directory]");
+  if (!button) return;
+  const row = button.closest(".source-directory-row");
+  const id = button.dataset.saveSourceDirectory;
+  button.disabled = true;
+  try {
+    await requestApi(`/admin/video-links/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: row.querySelector("[data-source-directory-url]").value.trim(),
+        label: row.querySelector("[data-source-directory-label]").value.trim() || inferVideoSourceLabel(row.querySelector("[data-source-directory-url]").value),
+        adblockMode: row.querySelector("[data-source-directory-adblock]").value
+      })
+    });
+    showToast("A forrás mentve.");
+    await loadSourceDirectory();
+  } catch (requestError) {
+    button.disabled = false;
+    document.querySelector("#source-directory-error").textContent = requestError.message;
+    document.querySelector("#source-directory-error").hidden = false;
+  }
+});
+document.querySelector("#bulk-source-title").addEventListener("change", async (event) => {
+  const film = adminCatalogTitles.find((item) => item.key === event.currentTarget.value);
+  await populateBulkSourceTvFields(film);
+});
+document.querySelector("#bulk-source-season").addEventListener("change", async (event) => {
+  const film = adminCatalogTitles.find((item) => item.key === document.querySelector("#bulk-source-title").value);
+  await populateBulkSourceEpisodes(film, Number(event.currentTarget.value));
+});
+document.querySelector("#bulk-source-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const key = document.querySelector("#bulk-source-title").value;
+  const film = adminCatalogTitles.find((item) => item.key === key);
+  if (!film) {
+    showToast("Válassz ki egy címhez tartozó adatlapot.");
+    return;
+  }
+  const lines = document.querySelector("#bulk-source-lines").value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return;
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  let added = 0;
+  let failed = 0;
+  for (const line of lines) {
+    const [urlValue, labelValue, modeValue] = line.split("|").map((value) => value.trim());
+    const adblockMode = ["on", "off", "auto"].includes(modeValue) ? modeValue : "auto";
+    try {
+      await requestApi("/admin/video-links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mediaType: film.mediaType,
+          tmdbId: film.tmdbId,
+          title: film.title,
+          ...(film.mediaType === "tv" ? {
+            seasonNumber: Number(document.querySelector("#bulk-source-season").value),
+            episodeNumber: Number(document.querySelector("#bulk-source-episode").value)
+          } : {}),
+          label: labelValue || inferVideoSourceLabel(urlValue),
+          adblockMode,
+          url: urlValue
+        })
+      });
+      added++;
+    } catch {
+      failed++;
+    }
+  }
+  submit.disabled = false;
+  showToast(`${added} forrás hozzáadva${failed ? `, ${failed} hibás vagy duplikált` : ""}.`);
+  if (added) {
+    document.querySelector("#bulk-source-lines").value = "";
+    await loadSourceDirectory();
+  }
+});
 document.querySelector("#catalog-merge-target").addEventListener("change", updateCatalogMergeAvailability);
 document.querySelector("#catalog-merge-source").addEventListener("change", () => {
   renderCatalogMergeOptions();
@@ -3858,10 +4164,14 @@ document.querySelector("#auth-form").addEventListener("submit", async (event) =>
 
   submitButton.disabled = true;
   try {
+    let turnstileToken = "";
+    if (typeof window.getMovieXTurnstileToken === "function") {
+      turnstileToken = await window.getMovieXTurnstileToken("auth");
+    }
     const result = await requestApi(`/auth/${authMode}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({ email, password, turnstileToken })
     });
     currentUser = result.user;
     document.querySelector("#auth-dialog").close();
@@ -3870,6 +4180,105 @@ document.querySelector("#auth-form").addEventListener("submit", async (event) =>
     await loadPersonalState();
     render();
     showToast("Sikeres belépés.");
+    if (tvPairRequestedAfterLogin) {
+      tvPairRequestedAfterLogin = false;
+      openDevicePairDialog("computer");
+    }
+  } catch (error) {
+    errorElement.textContent = error.message;
+    errorElement.hidden = false;
+  } finally {
+    submitButton.disabled = false;
+  }
+});
+document.querySelector("#auth-forgot").addEventListener("click", () => openAuthDialog("reset"));
+document.querySelector("#auth-tv-pair").addEventListener("click", () => {
+  if (currentUser) {
+    document.querySelector("#auth-dialog").close();
+    openDevicePairDialog("computer");
+    return;
+  }
+  tvPairRequestedAfterLogin = true;
+  showToast("Előbb jelentkezz be, majd beírhatod a TV kódját.");
+});
+document.querySelector("#auth-support").addEventListener("click", () => {
+  const launcher = document.querySelector("#moviex-support-launcher");
+  if (launcher) launcher.click();
+});
+document.querySelector("#auth-passkey").addEventListener("click", async () => {
+  const errorElement = document.querySelector("#auth-error");
+  try {
+    const response = await fetch("/api/auth/passkey/login-options", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" }
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || "A passkey bejelentkezés nem érhető el.");
+  } catch (error) {
+    errorElement.hidden = false;
+    errorElement.textContent = error.message;
+  }
+});
+document.querySelector("#password-reset-request-back").addEventListener("click", () => openAuthDialog("login"));
+document.querySelector("#password-reset-request-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const email = document.querySelector("#password-reset-email").value.trim();
+  const errorElement = document.querySelector("#password-reset-request-error");
+  const successElement = document.querySelector("#password-reset-request-success");
+  const submitButton = document.querySelector("#password-reset-request-submit");
+  errorElement.hidden = true;
+  successElement.hidden = true;
+  submitButton.disabled = true;
+  try {
+    let turnstileToken = "";
+    if (typeof window.getMovieXTurnstileToken === "function") {
+      turnstileToken = await window.getMovieXTurnstileToken("password-reset-request");
+    }
+    const result = await requestApi("/auth/password-reset/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, turnstileToken })
+    });
+    successElement.textContent = result.message;
+    successElement.hidden = false;
+  } catch (error) {
+    errorElement.textContent = error.message;
+    errorElement.hidden = false;
+  } finally {
+    submitButton.disabled = false;
+  }
+});
+document.querySelector("#password-reset-confirm-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const password = document.querySelector("#password-reset-password").value;
+  const confirmation = document.querySelector("#password-reset-password-confirm").value;
+  const errorElement = document.querySelector("#password-reset-confirm-error");
+  const successElement = document.querySelector("#password-reset-confirm-success");
+  const submitButton = document.querySelector("#password-reset-confirm-submit");
+  errorElement.hidden = true;
+  successElement.hidden = true;
+  if (password !== confirmation) {
+    errorElement.textContent = "A két jelszó nem egyezik.";
+    errorElement.hidden = false;
+    return;
+  }
+  submitButton.disabled = true;
+  try {
+    let turnstileToken = "";
+    if (typeof window.getMovieXTurnstileToken === "function") {
+      turnstileToken = await window.getMovieXTurnstileToken("password-reset-confirm");
+    }
+    const result = await requestApi("/auth/password-reset/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: document.querySelector("#password-reset-token").value,
+        password,
+        turnstileToken
+      })
+    });
+    successElement.textContent = result.message;
+    successElement.hidden = false;
   } catch (error) {
     errorElement.textContent = error.message;
     errorElement.hidden = false;
@@ -4015,6 +4424,24 @@ document.querySelector("#media-season").addEventListener("change", (event) => {
   loadAdminEpisodes(Number(event.currentTarget.value));
 });
 document.querySelector("#media-episode").addEventListener("change", loadAdminVideoLinks);
+document.querySelector("#media-source-url").addEventListener("input", (event) => {
+  const policy = videoSourcePolicy(event.currentTarget.value);
+  const labelInput = document.querySelector("#media-source-label");
+  if (labelInput.dataset.manual === "true") return;
+  labelInput.value = policy.label;
+  const modeSelect = document.querySelector("#media-adblock-mode");
+  if (modeSelect.dataset.manual !== "true") modeSelect.value = policy.adBlock === "prefer" ? "on" : "off";
+  document.querySelector("#media-adblock-detected").textContent =
+    policy.adBlock === "prefer" ? "Automata észlelés: Videa — adblock ajánlott." :
+    policy.isVoe ? "Automata észlelés: VOE — adblock kikapcsolva ajánlott." :
+    event.currentTarget.value ? "Automata észlelés: általános forrás — adblock kikapcsolva." : "";
+});
+document.querySelector("#media-source-label").addEventListener("input", (event) => {
+  event.currentTarget.dataset.manual = event.currentTarget.value ? "true" : "false";
+});
+document.querySelector("#media-adblock-mode").addEventListener("change", (event) => {
+  event.currentTarget.dataset.manual = event.currentTarget.value === "auto" ? "false" : "true";
+});
 document.querySelector("#media-link-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!selectedMediaTitle) return showMediaManagerError("Először tölts be egy adatlapot.");
@@ -4039,12 +4466,17 @@ document.querySelector("#media-link-form").addEventListener("submit", async (eve
         tmdbId: selectedMediaTitle.tmdbId,
         title: selectedMediaTitle.title,
         ...(isEpisodeLink ? { seasonNumber, episodeNumber } : {}),
-        label: document.querySelector("#media-source-label").value.trim() || "Megtekintés",
+        label: document.querySelector("#media-source-label").value.trim() || inferVideoSourceLabel(url) || "Megtekintés",
+        adblockMode: document.querySelector("#media-adblock-mode").value,
         url
       })
     });
     document.querySelector("#media-source-url").value = "";
     document.querySelector("#media-source-label").value = "";
+    document.querySelector("#media-source-label").dataset.manual = "false";
+    document.querySelector("#media-adblock-mode").value = "auto";
+    document.querySelector("#media-adblock-mode").dataset.manual = "false";
+    document.querySelector("#media-adblock-detected").textContent = "";
     showToast(isEpisodeLink ? "Az epizód lejátszási linkje elmentve." : "A filmforrás elmentve.");
     await loadAdminVideoLinks();
   } catch (requestError) {
@@ -4058,12 +4490,17 @@ document.querySelector("#media-link-rows").addEventListener("click", async (even
   if (update) {
     const row = update.closest(".media-link-row");
     const url = row.querySelector("[data-edit-media-link-url]").value.trim();
+    const adblockMode = row.querySelector("[data-edit-media-link-adblock]").value;
     update.disabled = true;
     try {
       await requestApi(`/admin/video-links/${encodeURIComponent(update.dataset.updateMediaLink)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, label: update.dataset.currentLabel })
+        body: JSON.stringify({
+          url,
+          label: inferVideoSourceLabel(url) || update.dataset.currentLabel,
+          adblockMode
+        })
       });
       showToast("A lejátszási link frissült.");
       await loadAdminVideoLinks();
@@ -4145,6 +4582,14 @@ updateAccountUi();
 
 function applyAuthQueryParameters() {
   const params = new URLSearchParams(location.search);
+  const passwordReset = (params.get("passwordReset") || "").trim();
+  if (passwordReset) {
+    params.delete("passwordReset");
+    const cleanedSearch = params.toString();
+    history.replaceState(null, "", `${location.pathname}${cleanedSearch ? `?${cleanedSearch}` : ""}${location.hash}`);
+    openPasswordResetConfirm(passwordReset);
+    return;
+  }
   const email = (params.get("email") || "").trim();
   const password = params.get("password") || "";
   const confirmPassword = params.get("confirmPassword") || "";

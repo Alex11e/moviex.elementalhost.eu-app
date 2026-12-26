@@ -11,15 +11,16 @@
     "node": ">=22"
   },
   "dependencies": {
-    "@tauri-apps/cli": "2.13.1",
     "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/cli": "2.13.1",
     "@tauri-apps/plugin-dialog": "^2.0.0",
     "@tauri-apps/plugin-process": "^2.0.0",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",
     "express-rate-limit": "^8.7.6",
-    "mysql2": "^3.27.0"
+    "mysql2": "^3.27.0",
+    "nodemailer": "^7.0.13"
   },
   "allowScripts": {
     "better-sqlite3@13.2.0": true
