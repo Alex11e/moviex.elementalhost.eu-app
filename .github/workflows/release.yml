@@ -7,6 +7,11 @@ name: MovieX Connect Release
         description: Existing release tag to build (for example, v1.0.1)
         required: true
         type: string
+      android_only:
+        description: Build only the Android APK and reuse existing desktop release assets
+        required: false
+        default: false
+        type: boolean
   push:
     tags:
       - "v*"
@@ -95,6 +100,7 @@ jobs:
   release-desktop:
     name: Build ${{ matrix.platform }} installers
     needs: validate
+    if: ${{ !inputs.android_only }}
     runs-on: ${{ matrix.platform }}
     permissions:
       contents: write
@@ -171,7 +177,7 @@ jobs:
     needs:
       - validate
       - release-desktop
-    if: ${{ vars.MOVIEX_ANDROID_RELEASE == 'true' }}
+    if: ${{ always() && needs.validate.result == 'success' && (needs.release-desktop.result == 'success' || inputs.android_only) && vars.MOVIEX_ANDROID_RELEASE == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -189,6 +195,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: ''
 
       - name: Install Android SDK and NDK
         run: |
