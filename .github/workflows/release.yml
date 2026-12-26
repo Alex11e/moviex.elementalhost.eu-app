@@ -12,6 +12,11 @@ name: MovieX Connect Release
         required: false
         default: false
         type: boolean
+      ios_only:
+        description: Build only the iPhone IPA and reuse existing release assets
+        required: false
+        default: false
+        type: boolean
   push:
     tags:
       - "v*"
@@ -100,7 +105,7 @@ jobs:
   release-desktop:
     name: Build ${{ matrix.platform }} installers
     needs: validate
-    if: ${{ !inputs.android_only }}
+    if: ${{ !inputs.android_only && !inputs.ios_only }}
     runs-on: ${{ matrix.platform }}
     permissions:
       contents: write
@@ -270,7 +275,7 @@ jobs:
     needs:
       - validate
       - release-desktop
-    if: ${{ vars.MOVIEX_IOS_RELEASE == 'true' }}
+    if: ${{ always() && needs.validate.result == 'success' && (needs.release-desktop.result == 'success' || inputs.ios_only) && vars.MOVIEX_IOS_RELEASE == 'true' }}
     runs-on: macos-15
     permissions:
       contents: write
