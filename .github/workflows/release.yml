@@ -2,9 +2,17 @@ name: MovieX Connect Release
 
 "on":
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to build (for example, v1.0.1)
+        required: true
+        type: string
   push:
     tags:
       - "v*"
+
+env:
+  RELEASE_TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
 
 permissions:
   contents: read
@@ -16,6 +24,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -41,7 +51,7 @@ jobs:
 
       - name: Check release tag and project versions
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
         run: |
           python3 - <<'PY'
           import json
@@ -108,6 +118,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Install Linux build dependencies
         if: matrix.platform == 'ubuntu-24.04'
@@ -142,14 +154,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: APP
-          tagName: ${{ github.ref_name }}
-          releaseName: "MovieX Connect ${{ github.ref_name }}"
+          tagName: ${{ env.RELEASE_TAG }}
+          releaseName: "MovieX Connect ${{ env.RELEASE_TAG }}"
           releaseBody: |
             MovieX Connect installers for Windows, macOS, and Linux.
             A signed Android TV-compatible APK and an Ad Hoc iPhone IPA are included when their
             release variables and signing secrets are configured.
           releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
           args: ${{ matrix.args }}
@@ -166,6 +178,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -205,7 +219,7 @@ jobs:
       - name: Set Android release version
         shell: pwsh
         env:
-          RELEASE_VERSION: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ env.RELEASE_TAG }}
           VERSION_CODE: ${{ github.run_number }}
         run: |
           $propertiesPath = Join-Path $PWD "APP/gen/android/app/tauri.properties"
@@ -234,11 +248,11 @@ jobs:
           projectPath: APP
           mobile: android
           tauriScript: cargo tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: "MovieX Connect ${{ github.ref_name }}"
+          tagName: ${{ env.RELEASE_TAG }}
+          releaseName: "MovieX Connect ${{ env.RELEASE_TAG }}"
           releaseBody: "MovieX Connect mobile packages."
           releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
           args: "--apk"
@@ -255,6 +269,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -283,11 +299,11 @@ jobs:
           projectPath: APP
           mobile: ios
           tauriScript: cargo tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: "MovieX Connect ${{ github.ref_name }}"
+          tagName: ${{ env.RELEASE_TAG }}
+          releaseName: "MovieX Connect ${{ env.RELEASE_TAG }}"
           releaseBody: "MovieX Connect iPhone package."
           releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
           args: "--export-method release-testing"
