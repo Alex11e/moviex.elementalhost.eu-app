@@ -1,5 +1,4 @@
 /target/
 /gen/schemas/
 /gen/android/keystore.properties
-/moviex-key-base64.txt
-/moviex-release-key.jks
+
