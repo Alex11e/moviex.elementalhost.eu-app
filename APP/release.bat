@@ -78,7 +78,7 @@ if errorlevel 1 (
     if exist "%USERPROFILE%\.cargo\bin" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 )
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\set-version.ps1" -Version "%MOVIEX_TAG%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\set-version.ps1" -Version "%MOVIEX_TAG%" -AppDirectory "%~dp0."
 if errorlevel 1 goto :failed
 
 pushd "%~dp0"

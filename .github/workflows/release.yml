@@ -145,7 +145,8 @@ jobs:
           releaseName: "MovieX Connect ${{ github.ref_name }}"
           releaseBody: |
             MovieX Connect installers for Windows, macOS, and Linux.
-            Android and iOS packages are included when their signing secrets are configured.
+            A signed Android TV-compatible APK and an Ad Hoc iPhone IPA are included when their
+            release variables and signing secrets are configured.
           releaseDraft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           uploadUpdaterJson: false
@@ -153,7 +154,7 @@ jobs:
           args: ${{ matrix.args }}
 
   release-android:
-    name: Build signed Android and Android TV packages
+    name: Build signed Android TV-compatible APK
     needs:
       - validate
       - release-desktop
@@ -239,10 +240,10 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
-          args: "--apk --aab"
+          args: "--apk"
 
   release-ios:
-    name: Build signed iPhone package
+    name: Build signed Ad Hoc iPhone IPA
     needs:
       - validate
       - release-desktop
@@ -288,4 +289,4 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
-          args: "--export-method app-store-connect"
+          args: "--export-method release-testing"
