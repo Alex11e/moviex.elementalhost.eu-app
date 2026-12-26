@@ -4,12 +4,17 @@
   "private": true,
   "description": "TMDB-alapú filmes katalógus webapp",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "tauri": "tauri"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-dialog": "^2.0.0",
+    "@tauri-apps/plugin-process": "^2.0.0",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",
