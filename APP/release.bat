@@ -135,7 +135,7 @@ popd
 
 git diff --check
 if errorlevel 1 goto :failed
-git add -- APP\Cargo.toml APP\Cargo.lock APP\tauri.conf.json APP\ui\launch.js
+git add -- APP\Cargo.toml APP\Cargo.lock APP\tauri.conf.json
 if errorlevel 1 goto :failed
 git commit -m "Release MovieX Connect %MOVIEX_TAG%"
 if errorlevel 1 goto :failed
