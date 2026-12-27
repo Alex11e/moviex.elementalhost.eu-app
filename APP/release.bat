@@ -1,6 +1,29 @@
 @echo off
 setlocal EnableExtensions
 
+if exist "%USERPROFILE%\.cargo\bin" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
+
+where git >nul 2>&1
+if errorlevel 1 (
+    echo Git is not installed or is not available in PATH.
+    exit /b 1
+)
+where powershell.exe >nul 2>&1
+if errorlevel 1 (
+    echo Windows PowerShell is not available.
+    exit /b 1
+)
+where cargo >nul 2>&1
+if errorlevel 1 (
+    echo Rust and Cargo are required. Install Rust with the MSVC toolchain first.
+    exit /b 1
+)
+where node >nul 2>&1
+if errorlevel 1 (
+    echo Node.js is required. Install Node.js and make sure node is available in PATH.
+    exit /b 1
+)
+
 set "MOVIEX_TAG=%~1"
 if not defined MOVIEX_TAG set /p "MOVIEX_TAG=Release tag (for example v1.2.3): "
 
@@ -34,6 +57,7 @@ git -C "%REPO_ROOT%" ls-files --error-unmatch ^
     .github/workflows/release.yml ^
     APP/release.bat ^
     APP/scripts/set-version.ps1 ^
+    APP/ui/launch.js ^
     APP/scripts/configure-android-signing.ps1 ^
     APP/scripts/enable-android-tv.ps1 >nul 2>&1
 if errorlevel 1 (
@@ -69,7 +93,6 @@ if errorlevel 2 (
     exit /b 1
 )
 
-if exist "%USERPROFILE%\.cargo\bin" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 cargo tauri --version >nul 2>&1
 if errorlevel 1 (
     echo Installing the Tauri v2 CLI...
@@ -100,7 +123,7 @@ popd
 
 git -C "%REPO_ROOT%" diff --check
 if errorlevel 1 goto :failed
-git -C "%REPO_ROOT%" add -- APP\Cargo.toml APP\Cargo.lock APP\tauri.conf.json
+git -C "%REPO_ROOT%" add -- APP\Cargo.toml APP\Cargo.lock APP\tauri.conf.json APP\ui\launch.js
 if errorlevel 1 goto :failed
 git -C "%REPO_ROOT%" commit -m "Release MovieX Connect %MOVIEX_TAG%"
 if errorlevel 1 goto :failed
