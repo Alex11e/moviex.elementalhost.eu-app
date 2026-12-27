@@ -137,8 +137,14 @@ git diff --check
 if errorlevel 1 goto :failed
 git add -- APP\Cargo.toml APP\Cargo.lock APP\tauri.conf.json
 if errorlevel 1 goto :failed
-git commit -m "Release MovieX Connect %MOVIEX_TAG%"
-if errorlevel 1 goto :failed
+git diff --cached --quiet
+if errorlevel 2 goto :failed
+if errorlevel 1 (
+    git commit -m "Release MovieX Connect %MOVIEX_TAG%"
+    if errorlevel 1 goto :failed
+) else (
+    echo Version files already match %MOVIEX_TAG%; no release commit is needed.
+)
 git tag -a "%MOVIEX_TAG%" -m "MovieX Connect %MOVIEX_TAG%"
 if errorlevel 1 goto :failed
 git push --atomic origin "HEAD:refs/heads/%BRANCH%" "refs/tags/%MOVIEX_TAG%"
