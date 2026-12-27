@@ -3033,12 +3033,17 @@ app.get("/api/admin/video-links", requireAdmin, async (request, response) => {
 
 app.get("/api/admin/source-directory", requireAdmin, async (request, response, next) => {
   try {
+    const limit = Math.min(100, Math.max(25, Number(request.query.limit) || 100));
+    const offset = Math.max(0, Number(request.query.offset) || 0);
     const sources = await db.all(`
       SELECT id, media_type, tmdb_id, season_number, episode_number, title, label, url, player_type, adblock_mode, created_at
       FROM media_links
       ORDER BY title, id DESC
-    `);
-    response.json({ sources });
+      LIMIT ? OFFSET ?
+    `, [limit, offset]);
+    const count = await db.get("SELECT COUNT(*) AS total FROM media_links");
+    response.set("Cache-Control", "no-store");
+    response.json({ sources, total: Number(count.total || 0), limit, offset });
   } catch (error) {
     next(error);
   }

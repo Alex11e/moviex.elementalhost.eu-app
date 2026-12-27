@@ -23,6 +23,12 @@ const settings = {
   theme: "#c5f36b",
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")
 };
+const lowPowerConnection = navigator.connection;
+const lowPowerMode = settings.reduceMotion ||
+  (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) ||
+  (lowPowerConnection && (lowPowerConnection.saveData ||
+    ["slow-2g", "2g", "3g"].includes(lowPowerConnection.effectiveType)));
+if (lowPowerMode) document.documentElement.classList.add("low-power-mode");
 if (!themes.includes(settings.theme)) settings.theme = "#c5f36b";
 let historyItems = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]")
   .filter((item) => item && typeof item.key === "string" && typeof item.title === "string")
@@ -235,6 +241,11 @@ let catalogRevealObserver;
 function observeCatalogAnimations() {
   const cards = [...catalog.querySelectorAll(".poster-card")];
   if (!cards.length) return;
+  if (document.documentElement.classList.contains("low-power-mode")) {
+    cards.forEach((card) => card.classList.add("is-revealed"));
+    catalog.querySelectorAll(".catalog-row").forEach((row) => row.classList.add("is-revealed"));
+    return;
+  }
   if (window.requestIdleCallback) {
     window.requestIdleCallback(() => cards.forEach((card, index) => {
       card.classList.add("catalog-reveal");
@@ -266,6 +277,10 @@ let catalogRowObserver;
 function observeCatalogRows() {
   const rows = [...catalog.querySelectorAll(".catalog-row")];
   if (!rows.length) return;
+  if (document.documentElement.classList.contains("low-power-mode")) {
+    rows.forEach((row) => row.classList.add("is-revealed"));
+    return;
+  }
   if (!("IntersectionObserver" in window)) {
     rows.forEach((row) => row.classList.add("is-revealed"));
     return;
@@ -287,6 +302,10 @@ function observeCatalogRows() {
 
 async function requestApi(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
+  if (method === "GET") {
+    requestApi.inflight ||= new Map();
+    if (requestApi.inflight.has(path)) return requestApi.inflight.get(path);
+  }
   const cacheable = method === "GET" && ["/public-config", "/public-maintenance"].includes(path);
   if (cacheable) {
     const cacheKey = `moviex-api:${path}`;
@@ -298,12 +317,22 @@ async function requestApi(path, options = {}) {
       } catch {}
     }
   }
-  const response = await fetch(`${API_BASE}${path}`, { credentials: "same-origin", ...options });
-  const body = await response.json();
-  if (!response.ok) {
-    const error = new Error(body.message || "Nem sikerült betölteni az adatokat.");
-    error.code = body.code || "api_error";
-    throw error;
+  const inflight = (async () => {
+    const response = await fetch(`${API_BASE}${path}`, { credentials: "same-origin", ...options });
+    const body = await response.json();
+    if (!response.ok) {
+      const error = new Error(body.message || "Nem sikerült betölteni az adatokat.");
+      error.code = body.code || "api_error";
+      throw error;
+    }
+    return body;
+  })();
+  if (method === "GET") requestApi.inflight.set(path, inflight);
+  let body;
+  try {
+    body = await inflight;
+  } finally {
+    if (method === "GET") requestApi.inflight.delete(path);
   }
   if (method === "GET" && ["/public-config", "/public-maintenance"].includes(path)) {
     try {
@@ -719,6 +748,8 @@ function applyWatchState(state) {
 }
 
 async function loadPersonalState() {
+  if (loadPersonalState.pending) return loadPersonalState.pending;
+  loadPersonalState.pending = (async () => {
   const [favoritesResult, watchStateResult, devicesResult] = await Promise.allSettled([
     requestApi("/favorites"),
     requestApi("/watch-state"),
@@ -741,6 +772,12 @@ async function loadPersonalState() {
     showToast(`A csatlakoztatott TV-k betöltése nem sikerült: ${devicesResult.reason.message}`);
   }
   if (document.querySelector("#tv-devices-dialog").open) renderPairedDevices();
+  })();
+  try {
+    return await loadPersonalState.pending;
+  } finally {
+    loadPersonalState.pending = null;
+  }
 }
 
 function getCurrentTvCommand() {
@@ -1078,10 +1115,14 @@ function setupTvCursor() {
   window.addEventListener("mousedown", () => cursor.classList.add("is-pressing"));
   window.addEventListener("mouseup", () => cursor.classList.remove("is-pressing"));
   window.addEventListener("resize", updateCursor);
-  window.addEventListener("scroll", updateCursor, { passive: true });
-  if ("MutationObserver" in window) {
-    new MutationObserver(updateCursor).observe(document.body, { childList: true, subtree: true });
-  }
+  let cursorScrollFrame = null;
+  window.addEventListener("scroll", () => {
+    if (cursorScrollFrame) return;
+    cursorScrollFrame = requestAnimationFrame(() => {
+      cursorScrollFrame = null;
+      updateCursor();
+    });
+  }, { passive: true });
   updateCursor();
 }
 
@@ -1712,17 +1753,31 @@ async function openSourceDirectory() {
   populateBulkSourceTitles();
 }
 
-async function loadSourceDirectory() {
+let sourceDirectoryOffset = 0;
+let sourceDirectoryTotal = 0;
+let sourceDirectoryLoading = false;
+async function loadSourceDirectory(reset = true) {
+  if (typeof reset !== "boolean") reset = true;
+  if (sourceDirectoryLoading) return;
+  sourceDirectoryLoading = true;
   const error = document.querySelector("#source-directory-error");
+  const moreButton = document.querySelector("#load-more-source-directory");
   error.hidden = true;
   try {
-    const result = await requestApi("/admin/source-directory");
+    if (reset) {
+      sourceDirectoryOffset = 0;
+      document.querySelector("#source-directory-list").replaceChildren();
+      moreButton.hidden = true;
+    }
+    const result = await requestApi(`/admin/source-directory?limit=100&offset=${sourceDirectoryOffset}`);
+    sourceDirectoryTotal = Number(result.total || 0);
     const list = document.querySelector("#source-directory-list");
-    list.replaceChildren();
-    if (!result.sources.length) {
+    if (reset && !result.sources.length) {
       list.textContent = "Még nincs mentett forrás.";
+      moreButton.hidden = true;
       return;
     }
+    const fragment = document.createDocumentFragment();
     for (const source of result.sources) {
       const row = document.createElement("div");
       row.className = "source-directory-row";
@@ -1751,11 +1806,18 @@ async function loadSourceDirectory() {
       save.textContent = "Mentés";
       save.dataset.saveSourceDirectory = String(source.id);
       row.append(title, label, url, adblock, save);
-      list.append(row);
+      fragment.append(row);
     }
+    list.append(fragment);
+    sourceDirectoryOffset += result.sources.length;
+    moreButton.hidden = sourceDirectoryOffset >= sourceDirectoryTotal;
+    moreButton.disabled = false;
+    moreButton.textContent = "További források betöltése";
   } catch (requestError) {
     error.textContent = requestError.message;
     error.hidden = false;
+  } finally {
+    sourceDirectoryLoading = false;
   }
 }
 
@@ -3449,14 +3511,16 @@ async function openDetails(key) {
 }
 
 async function loadHome() {
+  if (loadHome.pending) return loadHome.pending;
   loading = true;
   homeLoaded = false;
   apiError = null;
   render();
-  const [homeResult, addedResult] = await Promise.allSettled([
-    requestApi("/home"),
-    requestApi("/catalog/added")
-  ]);
+  loadHome.pending = (async () => {
+    const [homeResult, addedResult] = await Promise.allSettled([
+      requestApi("/home"),
+      requestApi("/catalog/added")
+    ]);
   homeData = { trending: [], movies: [], series: [], added: [] };
   if (addedResult.status === "fulfilled" && Array.isArray(addedResult.value.titles)) {
     homeData.added = addedResult.value.titles;
@@ -3489,8 +3553,14 @@ async function loadHome() {
     apiError = homeResult.reason;
     homeLoaded = homeData.added.length > 0;
   }
-  loading = false;
-  render();
+    loading = false;
+    render();
+  })();
+  try {
+    return await loadHome.pending;
+  } finally {
+    loadHome.pending = null;
+  }
 }
 
 async function searchTitles(term, sequence) {
@@ -4075,6 +4145,11 @@ document.querySelectorAll("[data-admin-section]").forEach((button) => {
   });
 });
 document.querySelector("#refresh-source-directory").addEventListener("click", loadSourceDirectory);
+document.querySelector("#load-more-source-directory").addEventListener("click", (event) => {
+  event.currentTarget.disabled = true;
+  event.currentTarget.textContent = "Betöltés…";
+  void loadSourceDirectory(false);
+});
 document.querySelector("#normalize-all-sources").addEventListener("click", async () => {
   const button = document.querySelector("#normalize-all-sources");
   const error = document.querySelector("#source-directory-error");
@@ -5031,8 +5106,15 @@ function updateScrollUi() {
   if (scrollProgress) scrollProgress.style.width = `${Math.min(100, (scrollY / max) * 100)}%`;
   if (backToTop) backToTop.hidden = scrollY < innerHeight * .55;
 }
-window.addEventListener("scroll", updateScrollUi, { passive: true });
 window.addEventListener("resize", updateScrollUi);
+let scrollUiFrame = null;
+window.addEventListener("scroll", () => {
+  if (scrollUiFrame) return;
+  scrollUiFrame = requestAnimationFrame(() => {
+    scrollUiFrame = null;
+    updateScrollUi();
+  });
+}, { passive: true });
 backToTop?.addEventListener("click", () => scrollTo({ top: 0, behavior: settings.reduceMotion ? "auto" : "smooth" }));
 updateScrollUi();
 

@@ -107,8 +107,23 @@ dialog.details-dialog[open] .dialog-copy { animation: copy-rise .35s .08s both; 
 .catalog-row.scroll-reveal { opacity: 0; transform: translateY(28px); filter: blur(3px); }
 .catalog-row.scroll-reveal.is-revealed { opacity: 1; transform: translateY(0); filter: blur(0); transition: opacity .65s ease, transform .65s cubic-bezier(.2,.8,.2,1), filter .65s ease; }
 .catalog-row { content-visibility: auto; contain-intrinsic-size: 320px; }
-.poster-card { will-change: transform; }
+.poster-card { will-change: auto; }
 .hero-art, .planet, .horizon { contain: layout paint; }
+.low-power-mode *, .low-power-mode *::before, .low-power-mode *::after {
+  animation: none !important;
+  transition-duration: .01ms !important;
+  scroll-behavior: auto !important;
+}
+.low-power-mode .catalog-row.scroll-reveal,
+.low-power-mode .poster-card.catalog-reveal {
+  opacity: 1;
+  transform: none;
+  filter: none;
+}
+.low-power-mode .hero-art::before,
+.low-power-mode .hero-art::after { animation: none !important; }
+.low-power-mode .poster-card:hover { transform: none; }
+.low-power-mode .poster-card:hover .poster-image { transform: none; }
 .poster-card.catalog-reveal.is-revealed { animation: card-settle .55s cubic-bezier(.2,.8,.2,1) both; }
 .hero-art::after { content: ""; position: absolute; inset: -35%; background: conic-gradient(from 90deg at 50% 50%, transparent 0deg, rgba(197,243,107,.08) 38deg, transparent 72deg, rgba(98,216,255,.09) 130deg, transparent 180deg); animation: aurora-turn 18s linear infinite; pointer-events: none; }
 .hero-art { --hero-x: 50%; --hero-y: 50%; }
