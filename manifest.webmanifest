@@ -1,20 +1,35 @@
 {
-  "name": "MovieX — filmes felfedező",
+  "name": "MovieX",
   "short_name": "MovieX",
-  "description": "Filmek és sorozatok jogtiszta felfedezéséhez készült katalógus.",
-  "lang": "hu",
+  "description": "Filmek és sorozatok felfedezése",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "display_override": ["standalone", "browser"],
   "background_color": "#101116",
   "theme_color": "#101116",
   "icons": [
-    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
   ],
   "shortcuts": [
-    { "name": "Felfedezés", "url": "./" },
-    { "name": "Saját listám", "url": "./#list" },
-    { "name": "Filmek", "url": "./#movies" }
+    {
+      "name": "Összes film",
+      "short_name": "Filmek",
+      "url": "./?view=movies"
+    },
+    {
+      "name": "Összes sorozat",
+      "short_name": "Sorozatok",
+      "url": "./?view=series"
+    },
+    {
+      "name": "Saját lista",
+      "short_name": "Lista",
+      "url": "./?view=saved"
+    }
   ]
 }

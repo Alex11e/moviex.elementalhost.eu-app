@@ -17,6 +17,7 @@ $appRoot = (Resolve-Path -LiteralPath $AppDirectory).Path
 $cargoPath = Join-Path $appRoot "Cargo.toml"
 $lockPath = Join-Path $appRoot "Cargo.lock"
 $tauriPath = Join-Path $appRoot "tauri.conf.json"
+$launcherPath = Join-Path (Join-Path $appRoot "ui") "launch.js"
 $utf8WithoutBom = New-Object System.Text.UTF8Encoding($false)
 
 $cargoText = [System.IO.File]::ReadAllText($cargoPath)
@@ -75,7 +76,24 @@ $newTauriText = [regex]::Replace(
 )
 $null = $newTauriText | ConvertFrom-Json
 
+$launcherText = [System.IO.File]::ReadAllText($launcherPath)
+$launcherPattern = '(?m)(const currentVersion = ")[^"]+(";)'
+$launcherMatches = [regex]::Matches($launcherText, $launcherPattern)
+if ($launcherMatches.Count -ne 1) {
+    throw "Expected exactly one launcher currentVersion value; found $($launcherMatches.Count)."
+}
+$newLauncherText = [regex]::Replace(
+    $launcherText,
+    $launcherPattern,
+    [System.Text.RegularExpressions.MatchEvaluator]{
+        param($match)
+        $match.Groups[1].Value + $normalizedVersion + $match.Groups[2].Value
+    },
+    1
+)
+
 [System.IO.File]::WriteAllText($cargoPath, $newCargoText, $utf8WithoutBom)
 [System.IO.File]::WriteAllText($lockPath, $newLockText, $utf8WithoutBom)
 [System.IO.File]::WriteAllText($tauriPath, $newTauriText, $utf8WithoutBom)
+[System.IO.File]::WriteAllText($launcherPath, $newLauncherText, $utf8WithoutBom)
 Write-Output "MovieX Connect version set to $normalizedVersion."

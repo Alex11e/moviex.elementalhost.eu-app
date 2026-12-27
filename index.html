@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#101116">
     <meta name="description" content="Fedezz fel filmeket és sorozatokat a MovieX katalógusában.">
+    <meta name="color-scheme" content="dark">
+    <link rel="dns-prefetch" href="//image.tmdb.org">
+    <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" href="./icon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="./styles.css">
@@ -18,6 +21,9 @@
     <script src="./app.js" defer></script>
   </head>
   <body>
+    <div id="tv-cursor" aria-hidden="true" hidden></div>
+    <div id="scroll-progress" aria-hidden="true"></div>
+    <button id="back-to-top" type="button" aria-label="Vissza az oldal tetejére" hidden>↑</button>
     <a class="skip-link" href="#main">Ugrás a tartalomra</a>
     <header class="topbar">
       <a class="brand" href="#" aria-label="MovieX főoldal">
@@ -40,6 +46,8 @@
       <button class="profile-button" id="profile-button" aria-label="Profilmenü" aria-expanded="false" aria-controls="profile-menu">
         <span class="profile-avatar">M</span><span class="profile-label">Belépés</span>
       </button>
+      <button class="button button-quiet pwa-install-button" id="pwa-install" type="button" hidden>Telepítés</button>
+      <div class="connection-status" id="connection-status" role="status" aria-live="polite" hidden></div>
       <section class="profile-menu" id="profile-menu" aria-label="Profilmenü" hidden>
         <div class="profile-menu-user">
           <span>Üdv,</span>
@@ -190,6 +198,8 @@
           <p class="trailer-note">A külső webhelyek beágyazását a szolgáltató letilthatja. A tartalmat a külső forrás szolgáltatja; csak olyan videót adj hozzá, amelynek megosztására jogosult vagy.</p>
         </section>
         <button class="button button-primary" id="dialog-save">＋ Saját listámhoz</button>
+        <button class="button button-quiet" id="dialog-share" type="button">Megosztás</button>
+        <button class="button button-quiet" id="dialog-copy-title" type="button">Cím másolása</button>
         <button class="button button-quiet" id="dialog-send-tv" type="button" hidden>Lejátszás TV-n</button>
         <p class="legal-note">A MovieX a TMDB metaadatait és hivatalos YouTube-előzeteseket jelenít meg. A videókat a megadott külső forrás játssza le; csak olyan tartalmat adj hozzá, amelynek terjesztési jogával rendelkezel.</p>
       </div>
@@ -340,6 +350,29 @@
       </div>
     </dialog>
 
+    <dialog id="shortcuts-dialog" class="settings-dialog shortcuts-dialog" aria-labelledby="shortcuts-title">
+      <button class="dialog-close" id="close-shortcuts-dialog" aria-label="Gyorsbillentyűk bezárása">×</button>
+      <div class="settings-content">
+        <p class="eyebrow">MOVIEX · GYORSBILLENTYŰK</p>
+        <h2 id="shortcuts-title">Gyorsbillentyűk</h2>
+        <dl class="shortcut-list">
+          <div><dt><kbd>/</kbd></dt><dd>Keresőmező megnyitása</dd></div>
+          <div><dt><kbd>?</kbd></dt><dd>Gyorsbillentyűk megnyitása</dd></div>
+          <div><dt><kbd>Ctrl/⌘ K</kbd></dt><dd>Parancspaletta megnyitása</dd></div>
+          <div><dt><kbd>R</kbd></dt><dd>Véletlen cím a jelenlegi találatokból</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Profilmenü vagy párbeszédpanel bezárása</dd></div>
+          <div><dt><kbd>Nyilak</kbd></dt><dd>Navigáció a címkártyák között</dd></div>
+        </dl>
+      </div>
+    </dialog>
+
+    <dialog id="command-palette" class="command-palette" aria-labelledby="command-palette-title">
+      <h2 id="command-palette-title" class="sr-only">Parancspaletta</h2>
+      <label for="command-palette-search">Gyors művelet</label>
+      <input id="command-palette-search" type="search" placeholder="Mit szeretnél tenni?" autocomplete="off">
+      <div id="command-palette-list" role="listbox" aria-label="Elérhető műveletek"></div>
+    </dialog>
+
     <dialog id="settings-dialog" class="settings-dialog">
       <button class="dialog-close" id="close-settings-dialog" aria-label="Beállítások bezárása">×</button>
       <div class="settings-content">
@@ -413,10 +446,30 @@
           <div><span>Adminok</span><strong id="admin-total-admins">—</strong></div>
           <div><span>Új fiók (7 nap)</span><strong id="admin-new-users">—</strong></div>
         </div>
+        <section class="admin-health" aria-label="Rendszerállapot">
+          <div><span>API</span><strong id="admin-api-health">—</strong></div>
+          <div><span>Nyilvános konfiguráció</span><strong id="admin-public-config-health">—</strong></div>
+          <div><span>Állapotellenőrzés</span><strong id="admin-health-time">—</strong></div>
+        </section>
+        <div class="admin-table-heading">
+          <h3>Áttekintés</h3>
+          <button class="button button-quiet" id="refresh-admin-overview" type="button">Állapot frissítése</button>
+        </div>
+        <section class="admin-overview" aria-label="Admin áttekintés">
+          <div><span>Katalóguscímek</span><strong id="admin-overview-catalog">—</strong></div>
+          <div><span>Médiaforrások</span><strong id="admin-overview-links">—</strong></div>
+          <div><span>Összes kérés</span><strong id="admin-overview-requests">—</strong></div>
+          <div><span>Függőben</span><strong id="admin-overview-pending">—</strong></div>
+        </section>
         <div class="admin-table-heading">
           <h3>Fiókok kezelése</h3>
-          <button class="button button-quiet" id="refresh-admin">Frissítés</button>
+          <div>
+            <button class="button button-quiet" id="export-admin-users" type="button">CSV export</button>
+            <button class="button button-quiet" id="refresh-admin">Frissítés</button>
+          </div>
         </div>
+        <label class="sr-only" for="admin-user-search">Fiókok keresése</label>
+        <input id="admin-user-search" type="search" maxlength="100" placeholder="Fiók keresése e-mail vagy szerepkör szerint">
         <p class="form-error" id="admin-error" role="alert" hidden></p>
         <div class="admin-table-wrap">
           <table>

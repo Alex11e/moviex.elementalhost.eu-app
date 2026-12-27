@@ -1,5 +1,10 @@
-const CACHE_NAME = "moviex-shell-v36";
-const APP_SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest", "./icon.svg"];
+const CACHE_NAME = "moviex-shell-v37";
+const RUNTIME_CACHE = "moviex-runtime-v37";
+const APP_SHELL = [
+  "./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest", "./icon.svg",
+  "./js/passkey-utils.js", "./js/maintenance.js", "./js/site-announcements.js",
+  "./js/turnstile.js", "./js/support-chat-widget.js", "./js/support-chat.js", "./js/support-chat.css"
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
@@ -7,29 +12,42 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))));
+  event.waitUntil(caches.keys().then((keys) => Promise.all(
+    keys.filter((key) => key !== CACHE_NAME && key !== RUNTIME_CACHE).map((key) => caches.delete(key))
+  )));
   self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || new URL(event.request.url).origin !== self.location.origin) return;
   const requestedPath = new URL(event.request.url).pathname;
-  const shellRequest = requestedPath === "/" || APP_SHELL.some((path) =>
+  const shellRequest = requestedPath === "/" || requestedPath === "/tv" || APP_SHELL.some((path) =>
     path !== "./" && requestedPath.endsWith(path.replace("./", ""))
   );
   if (shellRequest) {
     event.respondWith(
-      fetch(event.request)
-        .then((response) => {
+      caches.match(event.request).then((cached) => {
+        const network = fetch(event.request).then((response) => {
           if (response.ok) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
           }
           return response;
-        })
-        .catch(() => caches.match(event.request))
+        }).catch(() => cached);
+        return cached ? network : network.catch(() => caches.match("./index.html"));
+      })
     );
     return;
   }
-  event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request)));
+  if (requestedPath.startsWith("/api/")) return;
+  event.respondWith(caches.match(event.request).then((cached) => {
+    const network = fetch(event.request).then((response) => {
+      if (response.ok) {
+        const copy = response.clone();
+        caches.open(RUNTIME_CACHE).then((cache) => cache.put(event.request, copy));
+      }
+      return response;
+    }).catch(() => cached);
+    return cached || network;
+  }));
 });

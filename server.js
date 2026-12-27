@@ -7,6 +7,7 @@ const net = require("node:net");
 const path = require("node:path");
 const { promisify } = require("node:util");
 const express = require("express");
+const compression = require("compression");
 const { rateLimit } = require("express-rate-limit");
 const nodemailer = require("nodemailer");
 const db = require("./db");
@@ -68,6 +69,10 @@ const smtpTransport = SMTP_HOST && SMTP_USER && SMTP_PASS
     })
   : null;
 const artworkCache = new Map();
+const tmdbCache = new Map();
+const tmdbInflight = new Map();
+const TMDB_CACHE_TTL_MS = 10 * 60 * 1000;
+const TMDB_CACHE_MAX_ENTRIES = 500;
 const STATIC_FILES = new Map([
   ["/", "index.html"],
   ["/index.html", "index.html"],
@@ -158,6 +163,13 @@ if (!Number.isInteger(TRUST_PROXY_HOPS) || TRUST_PROXY_HOPS < 0) {
 }
 app.set("trust proxy", TRUST_PROXY_HOPS);
 app.use(express.json({ limit: "100kb" }));
+app.use(compression({
+  threshold: 1024,
+  filter(request, response) {
+    if (request.headers["x-no-compression"]) return false;
+    return compression.filter(request, response);
+  }
+}));
 app.use((request, response, next) => {
   response.set("X-Content-Type-Options", "nosniff");
   if (request.path.startsWith("/api/")) response.set("Cache-Control", "no-store");
@@ -398,31 +410,48 @@ async function requestTmdb(endpoint, parameters = {}) {
     url.searchParams.set(key, String(value));
   }
 
-  let response;
+  const cacheKey = url.toString();
+  const cached = tmdbCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  if (cached) tmdbCache.delete(cacheKey);
+  if (tmdbInflight.has(cacheKey)) return tmdbInflight.get(cacheKey);
+
+  const inflight = (async () => {
+    let response;
+    try {
+      response = await fetch(url, {
+        headers: { Authorization: `Bearer ${TMDB_ACCESS_TOKEN}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(12000)
+      });
+    } catch {
+      const error = new Error("A TMDB API nem érhető el. Ellenőrizd az internetkapcsolatot, majd próbáld újra.");
+      error.status = 502;
+      error.code = "tmdb_unavailable";
+      throw error;
+    }
+
+    if (!response.ok) {
+      const error = response.status === 401 || response.status === 403
+        ? new Error("A TMDB elutasította az API tokent. Ellenőrizd a TMDB_ACCESS_TOKEN értékét.")
+        : response.status === 429
+          ? new Error("A TMDB kéréskorlátja elérve. Próbáld újra néhány perc múlva.")
+          : new Error(`A TMDB API hibát jelzett (${response.status}). Próbáld újra később.`);
+      error.status = 502;
+      error.code = response.status === 401 || response.status === 403 ? "invalid_tmdb_token" : "tmdb_error";
+      throw error;
+    }
+
+    const value = await response.json();
+    if (tmdbCache.size >= TMDB_CACHE_MAX_ENTRIES) tmdbCache.delete(tmdbCache.keys().next().value);
+    tmdbCache.set(cacheKey, { value, expiresAt: Date.now() + TMDB_CACHE_TTL_MS });
+    return value;
+  })();
+  tmdbInflight.set(cacheKey, inflight);
   try {
-    response = await fetch(url, {
-      headers: { Authorization: `Bearer ${TMDB_ACCESS_TOKEN}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(12000)
-    });
-  } catch {
-    const error = new Error("A TMDB API nem érhető el. Ellenőrizd az internetkapcsolatot, majd próbáld újra.");
-    error.status = 502;
-    error.code = "tmdb_unavailable";
-    throw error;
+    return await inflight;
+  } finally {
+    tmdbInflight.delete(cacheKey);
   }
-
-  if (!response.ok) {
-    const error = response.status === 401 || response.status === 403
-      ? new Error("A TMDB elutasította az API tokent. Ellenőrizd a TMDB_ACCESS_TOKEN értékét.")
-      : response.status === 429
-        ? new Error("A TMDB kéréskorlátja elérve. Próbáld újra néhány perc múlva.")
-        : new Error(`A TMDB API hibát jelzett (${response.status}). Próbáld újra később.`);
-    error.status = 502;
-    error.code = response.status === 401 || response.status === 403 ? "invalid_tmdb_token" : "tmdb_error";
-    throw error;
-  }
-
-  return response.json();
 }
 
 async function requestArtwork(mediaType, tmdbId) {
@@ -1232,6 +1261,7 @@ app.get("/api/home", async (request, response, next) => {
       requestTmdb("discover/movie", { sort_by: "popularity.desc", include_adult: "false" }),
       requestTmdb("discover/tv", { sort_by: "popularity.desc", include_adult: "false" })
     ]);
+    response.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
     response.json({
       trending: normalizeResults(trendingData.results),
       movies: normalizeResults(movieData.results, "movie"),
@@ -1537,6 +1567,36 @@ app.get("/api/public-config", (request, response) => {
       siteKey: TURNSTILE_SITE_KEY
     }
   });
+});
+
+app.get("/api/health", (request, response) => {
+  response.set("Cache-Control", "no-store");
+  response.json({
+    status: "ok",
+    timestamp: new Date().toISOString(),
+    tmdbConfigured: Boolean(TMDB_ACCESS_TOKEN),
+    database: (process.env.DB_DRIVER || "sqlite").toLowerCase() === "mysql" ? "mysql" : "sqlite"
+  });
+});
+
+app.get("/api/admin/overview", requireAdmin, async (request, response, next) => {
+  try {
+    const [catalog, links, requests, pendingRequests] = await Promise.all([
+      db.get("SELECT COUNT(*) AS count FROM catalog_titles"),
+      db.get("SELECT COUNT(*) AS count FROM media_links"),
+      db.get("SELECT COUNT(*) AS count FROM media_requests"),
+      db.get("SELECT COUNT(*) AS count FROM media_requests WHERE status = 'pending'")
+    ]);
+    response.set("Cache-Control", "no-store");
+    response.json({
+      catalogTitles: Number(catalog.count || 0),
+      mediaLinks: Number(links.count || 0),
+      requests: Number(requests.count || 0),
+      pendingRequests: Number(pendingRequests.count || 0)
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.get("/api/public-maintenance", (request, response) => {
@@ -3177,7 +3237,9 @@ app.use((request, response, next) => {
   if (!filename) return next();
   const cacheControl = ["index.html", "app.js", "styles.css", "service-worker.js"].includes(filename)
     ? "no-cache"
-    : "public, max-age=300";
+    : ["/icon.svg", "/manifest.webmanifest"].includes(request.path)
+      ? "public, max-age=86400"
+      : "public, max-age=3600";
   response.set("Cache-Control", cacheControl);
   response.sendFile(path.join(ROOT, filename), (error) => {
     if (error) next(error);

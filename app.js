@@ -231,13 +231,87 @@ function observeMissingArtwork() {
   cards.forEach((card) => artworkObserver.observe(card));
 }
 
+let catalogRevealObserver;
+function observeCatalogAnimations() {
+  const cards = [...catalog.querySelectorAll(".poster-card")];
+  if (!cards.length) return;
+  if (window.requestIdleCallback) {
+    window.requestIdleCallback(() => cards.forEach((card, index) => {
+      card.classList.add("catalog-reveal");
+      card.style.transitionDelay = `${Math.min(index % 8, 7) * 35}ms`;
+    }), { timeout: 300 });
+  }
+  if (!("IntersectionObserver" in window)) {
+    cards.forEach((card) => card.classList.add("is-revealed"));
+    return;
+  }
+  if (!catalogRevealObserver) {
+    catalogRevealObserver = new IntersectionObserver((entries, observer) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        entry.target.classList.add("is-revealed");
+        observer.unobserve(entry.target);
+      });
+    }, { rootMargin: "0px 0px -8% 0px", threshold: .12 });
+  }
+  cards.forEach((card, index) => {
+    if (!card.classList.contains("catalog-reveal")) card.classList.add("catalog-reveal");
+    if (!card.style.transitionDelay) card.style.transitionDelay = `${Math.min(index % 8, 7) * 35}ms`;
+    catalogRevealObserver.observe(card);
+  });
+  observeCatalogRows();
+}
+
+let catalogRowObserver;
+function observeCatalogRows() {
+  const rows = [...catalog.querySelectorAll(".catalog-row")];
+  if (!rows.length) return;
+  if (!("IntersectionObserver" in window)) {
+    rows.forEach((row) => row.classList.add("is-revealed"));
+    return;
+  }
+  if (!catalogRowObserver) {
+    catalogRowObserver = new IntersectionObserver((entries, observer) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        entry.target.classList.add("is-revealed");
+        observer.unobserve(entry.target);
+      });
+    }, { rootMargin: "0px 0px -10% 0px", threshold: .08 });
+  }
+  rows.forEach((row) => {
+    row.classList.add("scroll-reveal");
+    catalogRowObserver.observe(row);
+  });
+}
+
 async function requestApi(path, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  const cacheable = method === "GET" && ["/public-config", "/public-maintenance"].includes(path);
+  if (cacheable) {
+    const cacheKey = `moviex-api:${path}`;
+    const cached = sessionStorage.getItem(cacheKey);
+    if (cached) {
+      try {
+        const entry = JSON.parse(cached);
+        if (entry.expiresAt > Date.now()) return entry.value;
+      } catch {}
+    }
+  }
   const response = await fetch(`${API_BASE}${path}`, { credentials: "same-origin", ...options });
   const body = await response.json();
   if (!response.ok) {
     const error = new Error(body.message || "Nem sikerült betölteni az adatokat.");
     error.code = body.code || "api_error";
     throw error;
+  }
+  if (method === "GET" && ["/public-config", "/public-maintenance"].includes(path)) {
+    try {
+      sessionStorage.setItem(`moviex-api:${path}`, JSON.stringify({
+        expiresAt: Date.now() + 5 * 60 * 1000,
+        value: body
+      }));
+    } catch {}
   }
   return body;
 }
@@ -508,6 +582,7 @@ function render() {
     </div><div class="card-row" data-row-content="${index}">${group.items.map(cardMarkup).join("")}</div></section>`).join("");
   catalog.insertAdjacentHTML("beforeend", moreMarkup);
   observeMissingArtwork();
+  observeCatalogAnimations();
   catalog.hidden = loading || (apiUnavailable && !allHomeFilms().length) || groups.length === 0;
   emptyState.hidden = loading || apiUnavailable || groups.length !== 0;
   document.querySelector("#page-title").textContent = view === "saved" ? "A te filmes polcod"
@@ -934,6 +1009,82 @@ function isTvBrowser() {
   return /(smart[- ]?tv|smarttv|tizen|web0s|webos|hbbtv|netcast|bravia|googletv|android[^)]*tv|aft[a-z0-9]+|fire tv|roku|appletv)/i.test(navigator.userAgent);
 }
 
+let tvCursorTarget = null;
+
+function setupTvCursor() {
+  if (!isTvBrowser()) return;
+  const cursor = document.querySelector("#tv-cursor");
+  if (!cursor) return;
+  document.body.classList.add("tv-cursor-enabled");
+  cursor.hidden = false;
+  let x = Math.round(innerWidth / 2);
+  let y = Math.round(innerHeight / 2);
+
+  const updateCursor = () => {
+    cursor.style.left = `${x}px`;
+    cursor.style.top = `${y}px`;
+    tvCursorTarget?.classList.remove("tv-cursor-target");
+    const element = document.elementFromPoint(x, y)?.closest(
+      "button,a,input,select,label,[role='button'],[tabindex]:not([tabindex='-1'])"
+    );
+    tvCursorTarget = element || null;
+    if (tvCursorTarget) tvCursorTarget.classList.add("tv-cursor-target");
+    cursor.classList.toggle("is-active", Boolean(tvCursorTarget));
+  };
+
+  const move = (dx, dy) => {
+    x = Math.max(10, Math.min(innerWidth - 10, x + dx));
+    y = Math.max(10, Math.min(innerHeight - 10, y + dy));
+    if (x >= innerWidth - 35) scrollBy({ left: 35, behavior: "smooth" });
+    if (x <= 35) scrollBy({ left: -35, behavior: "smooth" });
+    if (y >= innerHeight - 35) scrollBy({ top: 35, behavior: "smooth" });
+    if (y <= 35) scrollBy({ top: -35, behavior: "smooth" });
+    updateCursor();
+  };
+
+  window.addEventListener("keydown", (event) => {
+    const direction = {
+      ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24]
+    }[event.key];
+    if (direction) {
+      event.preventDefault();
+      event.stopPropagation();
+      move(...direction);
+      return;
+    }
+    if (event.key === "Backspace" && isTvBrowser()) {
+      event.preventDefault();
+      if (dialog.open) dialog.close();
+      else if (watchDialog.open) watchDialog.close();
+      else if (document.querySelector("#profile-menu") && !document.querySelector("#profile-menu").hidden) {
+        document.querySelector("#profile-menu").hidden = true;
+      } else scrollBy({ top: -innerHeight * .8, behavior: "smooth" });
+    }
+    if (event.key === "Enter" || event.key === "NumpadEnter") {
+      if (!tvCursorTarget) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cursor.classList.add("is-pressing");
+      setTimeout(() => cursor.classList.remove("is-pressing"), 140);
+      tvCursorTarget.click();
+    }
+  }, true);
+
+  window.addEventListener("mousemove", (event) => {
+    x = event.clientX;
+    y = event.clientY;
+    updateCursor();
+  }, { passive: true });
+  window.addEventListener("mousedown", () => cursor.classList.add("is-pressing"));
+  window.addEventListener("mouseup", () => cursor.classList.remove("is-pressing"));
+  window.addEventListener("resize", updateCursor);
+  window.addEventListener("scroll", updateCursor, { passive: true });
+  if ("MutationObserver" in window) {
+    new MutationObserver(updateCursor).observe(document.body, { childList: true, subtree: true });
+  }
+  updateCursor();
+}
+
 function openDevicePairDialog(mode) {
   const dialog = document.querySelector("#device-pair-dialog");
   document.querySelector("#tv-pairing-panel").hidden = mode !== "tv";
@@ -1155,6 +1306,27 @@ function openPasswordResetConfirm(token) {
   document.querySelector("#password-reset-password").focus();
 }
 
+async function shareCurrentTitle() {
+  if (!detailsFilm) return;
+  const url = new URL(location.href);
+  url.searchParams.set("title", detailsFilm.mediaType);
+  url.searchParams.set("tmdbId", String(detailsFilm.tmdbId));
+  const shareData = {
+    title: detailsFilm.title,
+    text: `${detailsFilm.title} — MovieX`,
+    url: url.href
+  };
+  try {
+    if (navigator.share) await navigator.share(shareData);
+    else {
+      await navigator.clipboard.writeText(url.href);
+      showToast("A cím linkje a vágólapra másolva.");
+    }
+  } catch (error) {
+    if (error.name !== "AbortError") showToast(`A megosztás nem sikerült: ${error.message}`);
+  }
+}
+
 async function loadAccountState() {
   try {
     const result = await requestApi("/auth/me");
@@ -1277,7 +1449,85 @@ async function loadAdminPanel() {
     document.querySelector("#admin-total-users").textContent = String(stats.totalUsers);
     document.querySelector("#admin-total-admins").textContent = String(stats.totalAdmins);
     document.querySelector("#admin-new-users").textContent = String(stats.newUsers);
-    document.querySelector("#admin-user-rows").innerHTML = result.users.map((user) => {
+    void refreshAdminHealth();
+    adminUsers = result.users;
+    renderAdminUsers();
+    await loadAdminRequests();
+    await loadAdminCatalogTitles();
+  } catch (error) {
+    errorElement.textContent = error.message;
+    errorElement.hidden = false;
+  }
+}
+
+let adminUsers = [];
+
+async function refreshAdminHealth() {
+  const apiHealth = document.querySelector("#admin-api-health");
+  const configHealth = document.querySelector("#admin-public-config-health");
+  const healthTime = document.querySelector("#admin-health-time");
+  const startedAt = performance.now();
+  try {
+    await requestApi("/auth/me");
+    apiHealth.textContent = `OK · ${Math.round(performance.now() - startedAt)} ms`;
+  } catch {
+    apiHealth.textContent = "Hiba";
+  }
+  try {
+    await requestApi("/public-config");
+    configHealth.textContent = "OK";
+  } catch {
+    configHealth.textContent = "Hiba";
+  }
+  healthTime.textContent = new Date().toLocaleTimeString("hu-HU", { hour: "2-digit", minute: "2-digit" });
+  try {
+    const overview = await requestApi("/admin/overview");
+    document.querySelector("#admin-overview-catalog").textContent = String(overview.catalogTitles);
+    document.querySelector("#admin-overview-links").textContent = String(overview.mediaLinks);
+    document.querySelector("#admin-overview-requests").textContent = String(overview.requests);
+    document.querySelector("#admin-overview-pending").textContent = String(overview.pendingRequests);
+  } catch {
+    ["#admin-overview-catalog", "#admin-overview-links", "#admin-overview-requests", "#admin-overview-pending"]
+      .forEach((selector) => { document.querySelector(selector).textContent = "Hiba"; });
+  }
+}
+
+document.querySelector("#refresh-admin-overview")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  const originalText = button.textContent;
+  button.textContent = "Frissítés…";
+  try {
+    await refreshAdminHealth();
+    showToast("Admin áttekintés frissítve.");
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
+  }
+});
+
+let adminOverviewTimer = null;
+const adminDialog = document.querySelector("#admin-dialog");
+function syncAdminOverviewTimer() {
+  if (adminOverviewTimer) {
+    clearInterval(adminOverviewTimer);
+    adminOverviewTimer = null;
+  }
+  if (adminDialog?.open) {
+    adminOverviewTimer = setInterval(() => {
+      if (!document.hidden) void refreshAdminHealth();
+    }, 30000);
+  }
+}
+adminDialog?.addEventListener("close", syncAdminOverviewTimer);
+adminDialog?.addEventListener("toggle", syncAdminOverviewTimer);
+if (adminDialog) new MutationObserver(syncAdminOverviewTimer).observe(adminDialog, { attributes: true, attributeFilter: ["open"] });
+
+function renderAdminUsers() {
+  const query = (document.querySelector("#admin-user-search")?.value || "").trim().toLocaleLowerCase("hu");
+  const filtered = adminUsers.filter((user) =>
+    `${user.email} ${user.role}`.toLocaleLowerCase("hu").includes(query));
+  document.querySelector("#admin-user-rows").innerHTML = filtered.map((user) => {
       const created = new Date(user.createdAt);
       const date = Number.isNaN(created.getTime()) ? "—" : created.toLocaleDateString("hu-HU");
       const disabled = user.id === currentUser.id ? " disabled" : "";
@@ -1290,12 +1540,6 @@ async function loadAdminPanel() {
         <td>${escapeHtml(date)}</td>
       </tr>`;
     }).join("");
-    await loadAdminRequests();
-    await loadAdminCatalogTitles();
-  } catch (error) {
-    errorElement.textContent = error.message;
-    errorElement.hidden = false;
-  }
 }
 
 function renderAdminCatalogTitles() {
@@ -3464,6 +3708,7 @@ document.addEventListener("click", async (event) => {
   } else if (target.dataset.authMode) {
     setAuthMode(target.dataset.authMode);
   } else if (target.dataset.view) {
+    const updateView = () => {
     view = target.dataset.view;
     query = "";
     searchResults = null;
@@ -3479,6 +3724,9 @@ document.addEventListener("click", async (event) => {
     }
     apiError = null;
     render();
+    };
+    if (document.startViewTransition && !settings.reduceMotion) document.startViewTransition(updateView);
+    else updateView();
   } else if (target.dataset.genre) {
     genre = target.dataset.genre;
     render();
@@ -3718,9 +3966,98 @@ document.querySelector("#tv-device-list").addEventListener("click", async (event
 });
 document.querySelector("#close-auth-dialog").addEventListener("click", () => document.querySelector("#auth-dialog").close());
 document.querySelector("#close-settings-dialog").addEventListener("click", () => document.querySelector("#settings-dialog").close());
+document.querySelector("#close-shortcuts-dialog")?.addEventListener("click", () => document.querySelector("#shortcuts-dialog").close());
 document.querySelector("#close-requests-dialog").addEventListener("click", () => document.querySelector("#requests-dialog").close());
+document.querySelector("#dialog-share")?.addEventListener("click", shareCurrentTitle);
+document.querySelector("#dialog-copy-title")?.addEventListener("click", async () => {
+  if (!detailsFilm) return;
+  try {
+    await navigator.clipboard.writeText(detailsFilm.title);
+    showToast("A cím a vágólapra másolva.");
+  } catch {
+    showToast("A cím másolása nem támogatott ebben a böngészőben.");
+  }
+});
 document.querySelector("#close-admin-dialog").addEventListener("click", () => document.querySelector("#admin-dialog").close());
+
+const commandPalette = document.querySelector("#command-palette");
+const commandPaletteSearch = document.querySelector("#command-palette-search");
+const commandPaletteList = document.querySelector("#command-palette-list");
+const paletteCommands = [
+  { label: "Keresés", detail: "Címek és sorozatok keresése", keywords: "keres search", action: () => { commandPalette.close(); searchInput.focus(); } },
+  { label: "Véletlen cím", detail: "Jelenlegi találatok közül", keywords: "random meglepetes", action: () => {
+    const candidates = getVisibleFilms();
+    if (candidates.length) void openDetails(candidates[Math.floor(Math.random() * candidates.length)].key);
+    else showToast("A jelenlegi szűrőkkel nincs választható cím.");
+  } },
+  { label: "Saját lista", detail: "Mentett címek megnyitása", keywords: "saved lista", action: () => { view = "saved"; query = ""; searchResults = null; render(); } },
+  { label: "Előzmények", detail: "Legutóbb megnyitott címek", keywords: "history elozo", action: () => { view = "history"; query = ""; searchResults = null; render(); } },
+  { label: "Filmek", detail: "Összes film", keywords: "film movies", action: () => { view = "movies"; query = ""; searchResults = null; render(); } },
+  { label: "Sorozatok", detail: "Összes sorozat", keywords: "series sorozat tv", action: () => { view = "series"; query = ""; searchResults = null; render(); } },
+  { label: "Beállítások", detail: "Lejátszás, keresés és megjelenés", keywords: "settings beállítás", action: () => document.querySelector("#settings-dialog").showModal() }
+];
+
+function renderCommandPalette(query = "") {
+  const normalized = query.trim().toLocaleLowerCase("hu");
+  const matches = paletteCommands.filter((command) =>
+    `${command.label} ${command.detail} ${command.keywords}`.toLocaleLowerCase("hu").includes(normalized));
+  commandPaletteList.innerHTML = matches.length
+    ? matches.map((command, index) => `<button type="button" role="option" class="command-palette-item${index === 0 ? " is-active" : ""}" data-command-index="${paletteCommands.indexOf(command)}"><span>${escapeHtml(command.label)}<br><small>${escapeHtml(command.detail)}</small></span><small>↵</small></button>`).join("")
+    : '<p class="form-error" style="display:block">Nincs ilyen művelet.</p>';
+}
+
+function openCommandPalette() {
+  if (!commandPalette) return;
+  renderCommandPalette();
+  commandPaletteSearch.value = "";
+  if (!commandPalette.open) commandPalette.showModal();
+  commandPaletteSearch.focus();
+}
+
+commandPaletteSearch?.addEventListener("input", () => renderCommandPalette(commandPaletteSearch.value));
+commandPaletteList?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-command-index]");
+  if (!button) return;
+  const command = paletteCommands[Number(button.dataset.commandIndex)];
+  commandPalette.close();
+  command.action();
+});
+commandPaletteSearch?.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  const first = commandPaletteList.querySelector("[data-command-index]");
+  if (!first) return;
+  event.preventDefault();
+  const command = paletteCommands[Number(first.dataset.commandIndex)];
+  commandPalette.close();
+  command.action();
+});
+document.addEventListener("pointerdown", (event) => {
+  const button = event.target.closest(".button");
+  if (!button) return;
+  const rect = button.getBoundingClientRect();
+  button.style.setProperty("--press-x", `${event.clientX - rect.left}px`);
+  button.style.setProperty("--press-y", `${event.clientY - rect.top}px`);
+});
 document.querySelector("#refresh-admin").addEventListener("click", loadAdminPanel);
+document.querySelector("#admin-user-search")?.addEventListener("input", renderAdminUsers);
+document.querySelector("#export-admin-users")?.addEventListener("click", () => {
+  const csvCell = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+  const rows = [
+    ["E-mail", "Szerepkör", "Regisztrált"],
+    ...adminUsers.map((user) => [
+      user.email,
+      user.role,
+      Number.isNaN(new Date(user.createdAt).getTime()) ? "" : new Date(user.createdAt).toISOString()
+    ])
+  ];
+  const csv = rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `moviex-users-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+});
 document.querySelector("#refresh-requests").addEventListener("click", loadAdminRequests);
 document.querySelector("#refresh-admin-catalog").addEventListener("click", loadAdminCatalogTitles);
 document.querySelector("#admin-catalog-search").addEventListener("input", renderAdminCatalogTitles);
@@ -4541,9 +4878,29 @@ searchInput.addEventListener("keydown", (event) => {
 document.addEventListener("keydown", (event) => {
   const profileMenu = document.querySelector("#profile-menu");
   const watchDialog = document.querySelector("#watch-dialog");
+  const shortcutsDialog = document.querySelector("#shortcuts-dialog");
+  if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase("en") === "k") {
+    event.preventDefault();
+    openCommandPalette();
+    return;
+  }
+  if (event.key.toLocaleLowerCase("hu") === "r" &&
+      !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) &&
+      !dialog.open && !watchDialog.open) {
+    event.preventDefault();
+    const candidates = getVisibleFilms();
+    if (candidates.length) void openDetails(candidates[Math.floor(Math.random() * candidates.length)].key);
+    else showToast("A jelenlegi szűrőkkel nincs választható cím.");
+    return;
+  }
   if (event.key === "Escape" && !profileMenu.hidden) {
     profileMenu.hidden = true;
     document.querySelector("#profile-button").setAttribute("aria-expanded", "false");
+  }
+  if (event.key === "?" && !dialog.open && !watchDialog.open) {
+    event.preventDefault();
+    if (!shortcutsDialog.open) shortcutsDialog.showModal();
   }
   if (event.key === "/" && document.activeElement !== searchInput &&
       !dialog.open && !watchDialog.open && !document.querySelector("#settings-dialog").open) {
@@ -4573,6 +4930,7 @@ if (location.hash === "#list") view = "saved";
 else if (location.hash === "#movies") view = "movies";
 const tvConnectionRoute = location.pathname.replace(/\/+$/, "") === "/tv";
 if (tvConnectionRoute) document.body.classList.add("tv-connect-mode");
+setupTvCursor();
 saveSettings();
 saveList();
 loadHome();
@@ -4619,6 +4977,74 @@ function applyAuthQueryParameters() {
 }
 
 applyAuthQueryParameters();
+openSharedTitleFromUrl();
+
+function openSharedTitleFromUrl() {
+  const params = new URLSearchParams(location.search);
+  const mediaType = params.get("title");
+  const tmdbId = Number(params.get("tmdbId"));
+  if (!["movie", "tv"].includes(mediaType) || !Number.isInteger(tmdbId) || tmdbId < 1) return;
+  params.delete("title");
+  params.delete("tmdbId");
+  history.replaceState(null, "", `${location.pathname}${params.toString() ? `?${params}` : ""}${location.hash}`);
+  void openDetails(`${mediaType}:${tmdbId}`);
+}
+
+let installPrompt = null;
+const installButton = document.querySelector("#pwa-install");
+const connectionStatus = document.querySelector("#connection-status");
+
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  installPrompt = event;
+  if (installButton) installButton.hidden = false;
+});
+
+installButton?.addEventListener("click", async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice;
+  installPrompt = null;
+  installButton.hidden = true;
+});
+
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  if (installButton) installButton.hidden = true;
+});
+
+const scrollProgress = document.querySelector("#scroll-progress");
+const backToTop = document.querySelector("#back-to-top");
+function updateScrollUi() {
+  const max = Math.max(1, document.documentElement.scrollHeight - innerHeight);
+  if (scrollProgress) scrollProgress.style.width = `${Math.min(100, (scrollY / max) * 100)}%`;
+  if (backToTop) backToTop.hidden = scrollY < innerHeight * .55;
+}
+window.addEventListener("scroll", updateScrollUi, { passive: true });
+window.addEventListener("resize", updateScrollUi);
+backToTop?.addEventListener("click", () => scrollTo({ top: 0, behavior: settings.reduceMotion ? "auto" : "smooth" }));
+updateScrollUi();
+
+const heroArt = document.querySelector(".hero-art");
+heroArt?.addEventListener("pointermove", (event) => {
+  if (settings.reduceMotion) return;
+  const rect = heroArt.getBoundingClientRect();
+  const x = ((event.clientX - rect.left) / rect.width) * 100;
+  const y = ((event.clientY - rect.top) / rect.height) * 100;
+  heroArt.style.setProperty("--hero-hue", `${(x - 50) / 8}deg`);
+  heroArt.style.setProperty("--hero-x", `${x}%`);
+  heroArt.style.setProperty("--hero-y", `${y}%`);
+});
+
+function updateConnectionStatus() {
+  if (!connectionStatus) return;
+  connectionStatus.hidden = navigator.onLine;
+  if (!navigator.onLine) connectionStatus.textContent = "Offline mód · a mentett alkalmazásképernyő elérhető";
+}
+
+window.addEventListener("online", updateConnectionStatus);
+window.addEventListener("offline", updateConnectionStatus);
+updateConnectionStatus();
 
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   navigator.serviceWorker.register("./service-worker.js").catch((error) => console.error("Service worker registration failed:", error));

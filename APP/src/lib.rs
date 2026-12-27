@@ -1,4 +1,6 @@
 #[cfg(not(mobile))]
+use serde::Deserialize;
+#[cfg(not(mobile))]
 use tauri::{
     menu::{Menu, MenuItem},
     Manager, WebviewUrl, WebviewWindowBuilder,
@@ -8,6 +10,148 @@ use url::Url;
 
 #[cfg(not(mobile))]
 const MOVIEX_ORIGIN: &str = "https://moviex.elementalhost.eu";
+#[cfg(not(mobile))]
+const MOVIEX_RELEASES_API: &str =
+    "https://api.github.com/repos/Alex11e/moviex.elementalhost.eu-app/releases/latest";
+
+#[cfg(not(mobile))]
+#[derive(Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    assets: Vec<GithubAsset>,
+}
+
+#[cfg(not(mobile))]
+#[derive(Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[cfg(not(mobile))]
+fn version_parts(version: &str) -> Option<(u64, u64, u64)> {
+    let normalized = version.trim().trim_start_matches('v');
+    let core = normalized.split('-').next()?;
+    let mut parts = core.split('.');
+    Some((
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ))
+}
+
+#[cfg(not(mobile))]
+fn is_newer(latest: &str, current: &str) -> bool {
+    match (version_parts(latest), version_parts(current)) {
+        (Some(latest), Some(current)) => latest > current,
+        _ => false,
+    }
+}
+
+#[cfg(not(mobile))]
+fn select_update_asset(release: &GithubRelease) -> Option<&GithubAsset> {
+    #[cfg(target_os = "windows")]
+    {
+        release
+            .assets
+            .iter()
+            .find(|asset| {
+                asset.name.to_ascii_lowercase().contains("-setup.exe")
+                    || asset.name.to_ascii_lowercase().ends_with("-setup.exe")
+            })
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|asset| asset.name.to_ascii_lowercase().ends_with(".exe"))
+            })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        release
+            .assets
+            .iter()
+            .find(|asset| {
+                let name = asset.name.to_ascii_lowercase();
+                name.ends_with(".dmg")
+                    && (std::env::consts::ARCH == "aarch64" && name.contains("aarch64")
+                        || std::env::consts::ARCH == "x86_64"
+                            && (name.contains("x64") || name.contains("x86_64")))
+            })
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|asset| asset.name.to_ascii_lowercase().ends_with(".dmg"))
+            })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        release.assets.iter().find(|asset| {
+            let name = asset.name.to_ascii_lowercase();
+            name.ends_with(".appimage")
+        })
+    }
+}
+
+#[cfg(not(mobile))]
+async fn check_and_download_update() -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .user_agent("MovieX-Connect")
+        .build()
+        .map_err(|error| error.to_string())?;
+    let release: GithubRelease = client
+        .get(MOVIEX_RELEASES_API)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?
+        .error_for_status()
+        .map_err(|error| error.to_string())?
+        .json()
+        .await
+        .map_err(|error| error.to_string())?;
+    if !is_newer(&release.tag_name, env!("CARGO_PKG_VERSION")) {
+        return Ok(());
+    }
+    let asset = select_update_asset(&release)
+        .ok_or_else(|| "No compatible release asset found.".to_string())?;
+    let bytes = client
+        .get(&asset.browser_download_url)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?
+        .error_for_status()
+        .map_err(|error| error.to_string())?
+        .bytes()
+        .await
+        .map_err(|error| error.to_string())?;
+    let path = std::env::temp_dir().join(&asset.name);
+    std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    std::process::Command::new(&path)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open")
+        .arg(&path)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&path)
+            .map_err(|error| error.to_string())?
+            .permissions();
+        permissions.set_mode(permissions.mode() | 0o111);
+        std::fs::set_permissions(&path, permissions).map_err(|error| error.to_string())?;
+        std::process::Command::new("xdg-open")
+            .arg(&path)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
 
 #[cfg(not(mobile))]
 #[derive(Clone, Copy)]
@@ -93,16 +237,36 @@ pub fn run() {
                 )?;
                 let open_tv =
                     MenuItem::with_id(app, "open-tv", "TV párosítás", true, None::<&str>)?;
+                let check_update = MenuItem::with_id(
+                    app,
+                    "check-update",
+                    "Frissítés keresése",
+                    true,
+                    None::<&str>,
+                )?;
                 let quit = MenuItem::with_id(app, "quit", "Kilépés", true, None::<&str>)?;
-                let menu = Menu::with_items(app, &[&open_home, &open_tv, &quit])?;
+                let menu = Menu::with_items(app, &[&open_home, &open_tv, &check_update, &quit])?;
                 app.set_menu(menu)?;
                 open_site_window(app.handle(), SitePage::Home).map_err(std::io::Error::other)?;
+                tauri::async_runtime::spawn(async {
+                    if let Err(error) = check_and_download_update().await {
+                        eprintln!("MovieX update check failed: {error}");
+                    }
+                });
                 Ok(())
             })
             .on_menu_event(|app, event| {
                 let result = match event.id().as_ref() {
                     "open-home" => open_site_window(app, SitePage::Home),
                     "open-tv" => open_site_window(app, SitePage::TvPairing),
+                    "check-update" => {
+                        tauri::async_runtime::spawn(async {
+                            if let Err(error) = check_and_download_update().await {
+                                eprintln!("MovieX update check failed: {error}");
+                            }
+                        });
+                        Ok(())
+                    }
                     "quit" => {
                         app.exit(0);
                         return;
