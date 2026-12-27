@@ -4894,6 +4894,17 @@ document.addEventListener("keydown", (event) => {
     else showToast("A jelenlegi szűrőkkel nincs választható cím.");
     return;
   }
+  if (event.key.toLocaleLowerCase("hu") === "s" &&
+      !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) &&
+      !dialog.open && !watchDialog.open) {
+    const card = document.activeElement?.closest?.(".poster-card");
+    const saveButton = card?.querySelector("[data-save]");
+    if (saveButton) {
+      event.preventDefault();
+      void toggleSaved(saveButton.dataset.save);
+    }
+  }
   if (event.key === "Escape" && !profileMenu.hidden) {
     profileMenu.hidden = true;
     document.querySelector("#profile-button").setAttribute("aria-expanded", "false");

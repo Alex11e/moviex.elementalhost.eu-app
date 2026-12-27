@@ -48,6 +48,11 @@ self.addEventListener("fetch", (event) => {
       }
       return response;
     }).catch(() => cached);
+    if (cached) {
+      fetch(event.request).then((response) => {
+        if (response.ok) caches.open(RUNTIME_CACHE).then((cache) => cache.put(event.request, response.clone()));
+      }).catch(() => {});
+    }
     return cached || network;
   }));
 });
