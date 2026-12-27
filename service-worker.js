@@ -1,5 +1,5 @@
-const CACHE_NAME = "moviex-shell-v37";
-const RUNTIME_CACHE = "moviex-runtime-v37";
+const CACHE_NAME = "moviex-shell-v38";
+const RUNTIME_CACHE = "moviex-runtime-v38";
 const APP_SHELL = [
   "./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest", "./icon.svg",
   "./js/passkey-utils.js", "./js/maintenance.js", "./js/site-announcements.js",
@@ -26,16 +26,22 @@ self.addEventListener("fetch", (event) => {
   );
   if (shellRequest) {
     event.respondWith(
-      caches.match(event.request).then((cached) => {
-        const network = fetch(event.request).then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          }
+      (async () => {
+        const cached = await caches.match(event.request);
+        if (cached) {
+          fetch(event.request).then((response) => {
+            if (response.ok) caches.open(CACHE_NAME).then((cache) => cache.put(event.request, response.clone()));
+          }).catch(() => {});
+          return cached;
+        }
+        try {
+          const response = await fetch(event.request);
+          if (response.ok) caches.open(CACHE_NAME).then((cache) => cache.put(event.request, response.clone()));
           return response;
-        }).catch(() => cached);
-        return cached ? network : network.catch(() => caches.match("./index.html"));
-      })
+        } catch {
+          return caches.match("./index.html");
+        }
+      })()
     );
     return;
   }

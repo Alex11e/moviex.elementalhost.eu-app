@@ -73,38 +73,13 @@
     return;
   }
 
-  if (/Android/i.test(ua) && !tvDevice && typeof fetch === "function") {
-    const currentVersion = "1.0.2";
-    const parts = (value) => (String(value).replace(/^v/, "").split(".").map((part) => Number.parseInt(part, 10)));
-    const updateCheck = fetch("https://api.github.com/repos/Alex11e/moviex.elementalhost.eu-app/releases/latest", {
-      headers: { Accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(350)
-    }).then((response) => response.ok ? response.json() : null)
-      .then((release) => {
-        if (!release?.tag_name) return false;
-        const latest = parts(release.tag_name);
-        const current = parts(currentVersion);
-        if (latest.some(Number.isNaN) || current.some(Number.isNaN)) return false;
-        if (latest[0] * 1000000 + latest[1] * 1000 + latest[2] <=
-            current[0] * 1000000 + current[1] * 1000 + current[2]) return false;
-        const apk = (release.assets || []).find((asset) =>
-          /\.apk$/i.test(asset.name || "") || /apk/i.test(asset.name || "")
-        );
-        if (apk?.browser_download_url) {
-          window.location.href = apk.browser_download_url;
-          return true;
-        }
-        return false;
-      }).catch(() => false);
-
-    updateCheck.then((updating) => {
-      if (!updating) openTarget();
-    });
-  } else if (tvDevice) {
-    if (typeof window.setTimeout === "function") window.setTimeout(openTarget, 900);
-    else openTarget();
+  // Launch first: release checks and third-party requests must not block the
+  // app from opening, especially on slow or captive networks.
+  if (typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(openTarget);
+  } else if (typeof window.setTimeout === "function") {
+    window.setTimeout(openTarget, 0);
   } else {
-    if (typeof window.setTimeout === "function") window.setTimeout(openTarget, 50);
-    else openTarget();
+    openTarget();
   }
 })();
