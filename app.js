@@ -18,7 +18,7 @@ const themes = ["#c5f36b", "#62d8ff", "#ff8bc7", "#b79aff", "#ffad66"];
 const settings = {
   autoplay: true,
   searchAsYouType: true,
-  reduceMotion: false,
+  reduceMotion: true,
   highContrast: false,
   theme: "#c5f36b",
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")
@@ -29,10 +29,12 @@ const tvPlatform = window.moviexTvPlatform?.detect(navigator) || {
   isAndroidTv: false
 };
 const lowPowerConnection = navigator.connection;
-const lowPowerMode = tvPlatform.isTv || settings.reduceMotion ||
+const hardwareLowPowerMode = Boolean(
   (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) ||
   (lowPowerConnection && (lowPowerConnection.saveData ||
-    ["slow-2g", "2g", "3g"].includes(lowPowerConnection.effectiveType)));
+    ["slow-2g", "2g", "3g"].includes(lowPowerConnection.effectiveType)))
+);
+const lowPowerMode = tvPlatform.isTv || settings.reduceMotion || hardwareLowPowerMode;
 if (lowPowerMode) document.documentElement.classList.add("low-power-mode");
 if (tvPlatform.isTv) document.documentElement.classList.add("tv-platform");
 if (tvPlatform.isGoogleTv) document.documentElement.classList.add("google-tv");
@@ -161,6 +163,10 @@ function saveSettings() {
     settings.highContrast || settings.theme === "#ff8bc7" || settings.theme === "#b79aff" ? "#000000" : "#1b2010");
   document.documentElement.classList.toggle("reduce-motion", settings.reduceMotion);
   document.documentElement.classList.toggle("high-contrast", settings.highContrast);
+  document.documentElement.classList.toggle(
+    "low-power-mode",
+    settings.reduceMotion || tvPlatform.isTv || hardwareLowPowerMode
+  );
   document.documentElement.classList.add("custom-cursor-enabled");
   const cursor = document.querySelector("#tv-cursor");
   if (cursor) cursor.hidden = false;
@@ -3837,6 +3843,12 @@ document.addEventListener("click", async (event) => {
       }
     } else if (target.dataset.profileAction === "settings") {
       document.querySelector("#settings-dialog").showModal();
+    } else if (target.dataset.profileAction === "copy-link") {
+      await copyCurrentPageLink();
+    } else if (target.dataset.profileAction === "reset-settings") {
+      resetSettings();
+    } else if (target.dataset.profileAction === "support") {
+      document.querySelector("#moviex-support-launcher")?.click();
     } else if (target.dataset.profileAction === "tv-devices") {
       openTvDevicesDialog();
     } else if (target.dataset.profileAction === "pair-device") {
@@ -5249,6 +5261,27 @@ function openRecap() {
   document.querySelector("#recap-top-genre").textContent = recap.topGenre;
   document.querySelector("#recap-recent-title").textContent = recap.recentTitle || "Még nincs";
   document.querySelector("#recap-dialog").showModal();
+}
+
+async function copyCurrentPageLink() {
+  try {
+    await navigator.clipboard.writeText(location.href);
+    showToast("Az oldal linkje a vágólapra másolva.");
+  } catch {
+    showToast("A link másolása nem támogatott ebben a böngészőben.");
+  }
+}
+
+function resetSettings() {
+  Object.assign(settings, {
+    autoplay: true,
+    searchAsYouType: true,
+    reduceMotion: true,
+    highContrast: false,
+    theme: "#c5f36b"
+  });
+  saveSettings();
+  showToast("A beállítások alaphelyzetbe álltak.");
 }
 
 const connectionStatus = document.querySelector("#connection-status");

@@ -46,9 +46,9 @@ Both databases store user records with scrypt password hashes, hashed session to
 
 After pairing a TV, use **TV-k és vezérlés** in the account menu or **Lejátszás TV-n** in a title/episode view to send playback to an online TV. The device list also offers 10-second seeking, mute, previous/next episode, play/pause, and disconnect actions. Seeking, mute, and play/pause work with MovieX's native video element; third-party embedded players must be controlled with their own controls.
 
-The personal list supports **to watch**, **started**, and **watched** statuses, with status filtering and sorting. On the home page, recommendations use genres from saved titles, browsing history, and playback progress against titles already loaded in the catalog. The appearance settings include a higher-contrast mode.
+The personal list supports **to watch**, **started**, and **watched** statuses, with status filtering and sorting. On the home page, recommendations use genres from saved titles, browsing history, and playback progress against titles already loaded in the catalog. The appearance settings include a higher-contrast mode and animation reduction is enabled by default for a calmer, faster interface.
 
-The profile menu includes a **2026 Recap** that summarizes local browsing history, saved titles, continued playback entries, saved playback minutes, the most frequent genre, and the latest opened title.
+The profile menu includes a **2026 Recap**, one-click current-page link copying, settings reset, and a summary of local browsing history, saved titles, continued playback entries, saved playback minutes, the most frequent genre, and the latest opened title.
 
 Catalog discovery also supports title-type, minimum-rating, and release-year filters, a surprise pick from the current results, and one-click resume buttons on cards with saved playback progress. These filters and random picks use the titles currently loaded in the browser. The history view includes a button to clear the saved browsing history.
 

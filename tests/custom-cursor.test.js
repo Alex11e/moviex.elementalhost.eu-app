@@ -55,11 +55,23 @@ test("service worker cache includes the top-layer cursor", () => {
     path.join(__dirname, "..", "service-worker.js"),
     "utf8"
   );
-  assert.match(serviceWorker, /moviex-shell-v52/);
+  assert.match(serviceWorker, /moviex-shell-v54/);
 });
 
 test("service worker update bypasses HTTP cache", () => {
   const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
   assert.match(app, /updateViaCache:\s*"none"/);
   assert.match(app, /registration\.update\(\)/);
+});
+
+test("animation reduction is enabled by default", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  assert.match(app, /reduceMotion:\s*true/);
+});
+
+test("motion reduction disables animations and hover transforms", () => {
+  const css = fs.readFileSync(path.join(__dirname, "..", "styles.css"), "utf8");
+  assert.match(css, /\.reduce-motion \*,[\s\S]*animation:\s*none\s*!important/);
+  assert.match(css, /\.reduce-motion \*,[\s\S]*transition:\s*none\s*!important/);
+  assert.match(css, /\.reduce-motion \.poster-card:hover[\s\S]*transform:\s*none\s*!important/);
 });
