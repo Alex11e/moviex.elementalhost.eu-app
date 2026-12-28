@@ -79,7 +79,6 @@ const STATIC_FILES = new Map([
   ["/tv", "index.html"],
   ["/app.js", "app.js"],
   ["/styles.css", "styles.css"],
-  ["/manifest.webmanifest", "manifest.webmanifest"],
   ["/service-worker.js", "service-worker.js"],
   ["/icon.svg", "icon.svg"],
   ["/js/passkey-utils.js", "js/passkey-utils.js"],
@@ -3270,7 +3269,7 @@ app.use((request, response, next) => {
     ? filename === "app.js" || filename === "styles.css"
       ? "public, max-age=300, stale-while-revalidate=86400"
       : "no-cache"
-    : ["/icon.svg", "/manifest.webmanifest"].includes(request.path)
+    : request.path === "/icon.svg"
       ? "public, max-age=86400"
       : "public, max-age=3600";
   response.set("Cache-Control", cacheControl);

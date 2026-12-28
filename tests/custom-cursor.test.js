@@ -1,0 +1,19 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+test("website hides the native cursor immediately", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(__dirname, "..", "styles.css"), "utf8");
+  assert.match(html, /<html[^>]*class="custom-cursor-enabled"/);
+  assert.match(css, /html\.custom-cursor-enabled,\s*html\.custom-cursor-enabled \*\s*\{[^}]*cursor:\s*none\s*!important/);
+});
+
+test("website does not expose PWA installation", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  const server = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+  assert.doesNotMatch(html, /rel=["']manifest["']/);
+  assert.doesNotMatch(html, /id=["']pwa-install["']/);
+  assert.doesNotMatch(server, /\["\/manifest\.webmanifest", "manifest\.webmanifest"\]/);
+});

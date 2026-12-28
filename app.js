@@ -20,13 +20,9 @@ const settings = {
   searchAsYouType: true,
   reduceMotion: false,
   highContrast: false,
-  customCursor: true,
-  showInstallButton: true,
   theme: "#c5f36b",
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")
 };
-let installPrompt = null;
-const installButton = document.querySelector("#pwa-install");
 const tvPlatform = window.moviexTvPlatform?.detect(navigator) || {
   isTv: false,
   isGoogleTv: false,
@@ -165,11 +161,9 @@ function saveSettings() {
     settings.highContrast || settings.theme === "#ff8bc7" || settings.theme === "#b79aff" ? "#000000" : "#1b2010");
   document.documentElement.classList.toggle("reduce-motion", settings.reduceMotion);
   document.documentElement.classList.toggle("high-contrast", settings.highContrast);
-  document.documentElement.classList.toggle("custom-cursor-enabled", settings.customCursor);
-  document.body.classList.toggle("custom-cursor-enabled", settings.customCursor);
+  document.documentElement.classList.add("custom-cursor-enabled");
   const cursor = document.querySelector("#tv-cursor");
-  if (cursor) cursor.hidden = !settings.customCursor;
-  syncInstallButton();
+  if (cursor) cursor.hidden = false;
   document.querySelectorAll("[data-setting]").forEach((input) => {
     input.checked = Boolean(settings[input.dataset.setting]);
   });
@@ -1083,7 +1077,7 @@ let tvCursorTarget = null;
 function setupCustomCursor() {
   const cursor = document.querySelector("#tv-cursor");
   if (!cursor) return;
-  cursor.hidden = !settings.customCursor;
+  cursor.hidden = false;
   let x = Math.round(innerWidth / 2);
   let y = Math.round(innerHeight / 2);
   let cursorFrame = null;
@@ -5140,29 +5134,6 @@ function openSharedTitleFromUrl() {
 }
 
 const connectionStatus = document.querySelector("#connection-status");
-
-function syncInstallButton() {
-  if (installButton) installButton.hidden = !settings.showInstallButton || !installPrompt;
-}
-
-window.addEventListener("beforeinstallprompt", (event) => {
-  event.preventDefault();
-  installPrompt = event;
-  syncInstallButton();
-});
-
-installButton?.addEventListener("click", async () => {
-  if (!installPrompt) return;
-  installPrompt.prompt();
-  await installPrompt.userChoice;
-  installPrompt = null;
-  syncInstallButton();
-});
-
-window.addEventListener("appinstalled", () => {
-  installPrompt = null;
-  syncInstallButton();
-});
 
 const scrollProgress = document.querySelector("#scroll-progress");
 const backToTop = document.querySelector("#back-to-top");

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="hu">
+<html lang="hu" class="custom-cursor-enabled">
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,7 +10,6 @@
     <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
     <link rel="preload" href="./styles.css" as="style">
     <link rel="preload" href="./app.js" as="script">
-    <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" href="./icon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="./styles.css">
     <link rel="stylesheet" href="./js/support-chat.css">
@@ -51,7 +50,6 @@
       <button class="profile-button" id="profile-button" aria-label="Profilmenü" aria-expanded="false" aria-controls="profile-menu">
         <span class="profile-avatar">M</span><span class="profile-label">Belépés</span>
       </button>
-      <button class="button button-quiet pwa-install-button" id="pwa-install" type="button" hidden>Telepítés</button>
       <div class="connection-status" id="connection-status" role="status" aria-live="polite" hidden></div>
       <section class="profile-menu" id="profile-menu" aria-label="Profilmenü" hidden>
         <div class="profile-menu-user">
@@ -398,8 +396,6 @@
         </section>
         <section class="settings-panel" data-settings-panel="appearance" hidden>
           <label class="setting-row"><span><strong>Nagyobb kontraszt</strong><small>Erősebb szöveg- és fókuszjelölés.</small></span><input type="checkbox" data-setting="highContrast"></label>
-          <label class="setting-row"><span><strong>Saját kurzor</strong><small>A MovieX saját kurzora minden eszközön és bemeneten.</small></span><input type="checkbox" data-setting="customCursor"></label>
-          <label class="setting-row"><span><strong>Telepítés gomb</strong><small>A PWA telepítésgomb megjelenítése a felső sávban.</small></span><input type="checkbox" data-setting="showInstallButton"></label>
           <div class="setting-row setting-theme-row"><span><strong>Válassz témát</strong><small>Állítsd be a kiemelőszínt.</small></span>
             <div class="theme-options" role="group" aria-label="Témaszín">
               <button type="button" data-theme="#c5f36b" aria-label="Zöld téma"></button>

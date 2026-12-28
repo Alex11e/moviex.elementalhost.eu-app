@@ -5,7 +5,7 @@ MovieX Connect opens the existing MovieX website in a native WebView. It adds no
 ## Pages
 
 - Windows and Linux desktop start at `https://moviex.elementalhost.eu/`.
-- Android TV and Google TV browsers are routed to `/tv` for first-time pairing. Google TV/Chromecast with Google TV detection uses the same TV route, and the launcher and website show a custom on-screen cursor for mouse, touch, and remote-control navigation. The web app also offers Settings switches for the custom cursor and PWA install button. Once paired, the website remembers the device session; later launches reuse it when the WebView retains its site data.
+- Android TV and Google TV browsers are routed to `/tv` for first-time pairing. Google TV/Chromecast with Google TV detection uses the same TV route, and the launcher and website show a custom on-screen cursor for mouse, touch, and remote-control navigation. The native browser cursor is hidden, and the web app offers a Settings switch for the PWA install button. Once paired, the website remembers the device session; later launches reuse it when the WebView retains its site data.
 - Android phones and iPhones start at the regular website.
 - On desktop, use the application menu's **TV párosítás** item to open `https://moviex.elementalhost.eu/tv` in its own window, or **MovieX filmek és sorozatok** to focus or reopen the main page.
 - The desktop windows only navigate to HTTPS pages on `moviex.elementalhost.eu`.
