@@ -1085,11 +1085,16 @@ function setupCustomCursor() {
   const cursor = document.querySelector("#tv-cursor");
   if (!cursor) return;
   cursor.hidden = false;
+  const cursorIsPopover = typeof cursor.showPopover === "function";
+  if (cursorIsPopover) {
+    cursor.showPopover();
+  }
   let x = Math.round(innerWidth / 2);
   let y = Math.round(innerHeight / 2);
   let cursorFrame = null;
 
   const syncCursorContainer = () => {
+    if (cursorIsPopover) return document.body;
     const topDialog = document.querySelector("dialog[open]");
     const container = topDialog || document.body;
     if (cursor.parentElement !== container) container.append(cursor);
@@ -1100,8 +1105,8 @@ function setupCustomCursor() {
     cursorFrame = null;
     const container = syncCursorContainer();
     const containerRect = container.getBoundingClientRect();
-    const relativeX = container === document.body ? x : x - containerRect.left;
-    const relativeY = container === document.body ? y : y - containerRect.top;
+    const relativeX = container === document.body || cursorIsPopover ? x : x - containerRect.left;
+    const relativeY = container === document.body || cursorIsPopover ? y : y - containerRect.top;
     cursor.style.left = `${relativeX}px`;
     cursor.style.top = `${relativeY}px`;
     cursor.style.zIndex = "2147483647";

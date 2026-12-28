@@ -40,3 +40,11 @@ test("dialog cursor coordinates are relative to the dialog", () => {
   assert.match(app, /y - containerRect\.top/);
   assert.match(app, /zIndex = "2147483647"/);
 });
+
+test("custom cursor uses a top-layer popover", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  assert.match(html, /id="tv-cursor"[^>]*popover="manual"/);
+  assert.match(app, /cursor\.showPopover\(\)/);
+  assert.match(app, /cursorIsPopover/);
+});

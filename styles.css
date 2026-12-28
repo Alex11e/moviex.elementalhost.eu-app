@@ -22,7 +22,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 html.custom-cursor-enabled, html.custom-cursor-enabled * { cursor: none !important; }
 html.custom-cursor-enabled iframe { cursor: none !important; }
-#tv-cursor { position: fixed; z-index: 2147483647; width: 26px; height: 26px; border: 3px solid var(--accent); border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; filter: drop-shadow(0 3px 8px rgba(0,0,0,.8)); transition: width .12s, height .12s, border-color .12s; }
+#tv-cursor { position: fixed; inset: auto; z-index: 2147483647; width: 26px; height: 26px; margin: 0; padding: 0; overflow: visible; border: 3px solid var(--accent); border-radius: 50%; background: transparent; transform: translate(-50%, -50%); pointer-events: none; filter: drop-shadow(0 3px 8px rgba(0,0,0,.8)); transition: width .12s, height .12s, border-color .12s; }
+#tv-cursor:popover-open { display: block; }
 #tv-cursor::before { content: ""; position: absolute; inset: -9px; border: 1px solid rgba(255,255,255,.45); border-radius: 50%; }
 #tv-cursor::after { content: ""; position: absolute; width: 5px; height: 5px; left: 50%; top: 50%; border-radius: 50%; background: #fff; transform: translate(-50%,-50%); }
 #tv-cursor.is-active { width: 34px; height: 34px; border-color: #fff; }

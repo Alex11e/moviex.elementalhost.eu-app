@@ -3492,9 +3492,11 @@ app.use((request, response, next) => {
   const filename = STATIC_FILES.get(request.path);
   if (!filename) return next();
   const cacheControl = ["index.html", "app.js", "styles.css", "service-worker.js"].includes(filename)
-    ? filename === "app.js" || filename === "styles.css"
-      ? "public, max-age=300, stale-while-revalidate=86400"
-      : "no-cache"
+    ? filename === "app.js"
+      ? "no-cache"
+      : filename === "styles.css"
+        ? "public, max-age=300, stale-while-revalidate=86400"
+        : "no-cache"
     : request.path === "/icon.svg"
       ? "public, max-age=86400"
       : "public, max-age=3600";
