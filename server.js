@@ -85,6 +85,8 @@ const STATIC_FILES = new Map([
   ["/js/public-api.js", "js/public-api.js"],
   ["/js/video-source-policy.js", "js/video-source-policy.js"],
   ["/js/tv-platform.js", "js/tv-platform.js"],
+  ["/js/recap.js", "js/recap.js"],
+  ["/js/catalog-filter.js", "js/catalog-filter.js"],
   ["/js/maintenance.js", "js/maintenance.js"],
   ["/js/site-announcements.js", "js/site-announcements.js"],
   ["/js/turnstile.js", "js/turnstile.js"],

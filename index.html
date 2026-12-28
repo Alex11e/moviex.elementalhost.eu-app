@@ -18,6 +18,8 @@
     <script src="./js/public-api.js" defer></script>
     <script src="./js/video-source-policy.js" defer></script>
     <script src="./js/tv-platform.js" defer></script>
+    <script src="./js/recap.js" defer></script>
+    <script src="./js/catalog-filter.js" defer></script>
     <script src="./js/turnstile.js" defer></script>
     <script src="./js/support-chat-widget.js" defer></script>
     <script src="./js/support-chat.js" defer></script>
@@ -143,6 +145,21 @@
               <option value="7">7 pont</option>
               <option value="8">8 pont</option>
             </select>
+            <label for="catalog-year-filter">Megjelenés éve</label>
+            <select id="catalog-year-filter">
+              <option value="all">Bármelyik év</option>
+              <option value="2026">2026</option>
+              <option value="2025">2025</option>
+              <option value="2024">2024</option>
+              <option value="2023">2023</option>
+              <option value="2022">2022</option>
+              <option value="2021">2021</option>
+              <option value="2020">2020</option>
+              <option value="2020s">2020–2029</option>
+              <option value="2010s">2010–2019</option>
+              <option value="2000s">2000–2009</option>
+              <option value="classic">2000 előtt</option>
+            </select>
             <label for="catalog-sort">Rendezés</label>
             <select id="catalog-sort">
               <option value="recent">Alapértelmezett</option>
@@ -151,6 +168,7 @@
               <option value="year">Megjelenés szerint</option>
             </select>
             <button class="button button-quiet" id="random-title" type="button" data-random-pick title="Választás az aktuális szűrők találatai közül">🎲 Meglepetés</button>
+            <button class="button button-quiet" id="clear-history" type="button" hidden>Előzmények törlése</button>
           </div>
         </div>
       </section>
@@ -407,6 +425,23 @@
           </div>
         </section>
         <p class="settings-footnote">A beállításokat ezen az eszközön mentjük.</p>
+      </div>
+    </dialog>
+
+    <dialog id="recap-dialog" class="settings-dialog recap-dialog" aria-labelledby="recap-title">
+      <button class="dialog-close" id="close-recap-dialog" aria-label="Éves összefoglaló bezárása">×</button>
+      <div class="settings-content">
+        <p class="eyebrow">MOVIEX · 2026 RECAP</p>
+        <h2 id="recap-title">Az éved a MovieX-ben</h2>
+        <p class="recap-intro">A jelenlegi eszközön mentett előzmények, saját lista és lejátszási állapot alapján.</p>
+        <div class="recap-grid">
+          <div><strong id="recap-history-count">0</strong><span>megnyitott cím</span></div>
+          <div><strong id="recap-saved-count">0</strong><span>saját listás cím</span></div>
+          <div><strong id="recap-progress-count">0</strong><span>folytatható cím</span></div>
+          <div><strong id="recap-watched-minutes">0</strong><span>perc elmentett pozíció</span></div>
+        </div>
+        <p class="recap-highlight">Legnépszerűbb műfajod: <strong id="recap-top-genre">Még nincs</strong></p>
+        <p class="recap-highlight">Legutóbbi cím: <strong id="recap-recent-title">Még nincs</strong></p>
       </div>
     </dialog>
 

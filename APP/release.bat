@@ -121,13 +121,9 @@ cargo fmt --manifest-path Cargo.toml -- --check
 if errorlevel 1 goto :build_failed
 cargo test --manifest-path Cargo.toml
 if errorlevel 1 goto :build_failed
-node --test tests\launch.test.js
+npm --prefix .. run build
 if errorlevel 1 goto :build_failed
-node --check ..\app.js
-if errorlevel 1 goto :build_failed
-node --check ..\server.js
-if errorlevel 1 goto :build_failed
-node --check ui\launch.js
+npm --prefix .. test
 if errorlevel 1 goto :build_failed
 cargo tauri build --ci --bundles nsis,msi
 if errorlevel 1 goto :build_failed

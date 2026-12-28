@@ -17,3 +17,10 @@ test("website does not expose PWA installation", () => {
   assert.doesNotMatch(html, /id=["']pwa-install["']/);
   assert.doesNotMatch(server, /\["\/manifest\.webmanifest", "manifest\.webmanifest"\]/);
 });
+
+test("custom cursor follows the active top-layer dialog", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  assert.match(app, /document\.querySelector\("dialog\[open\]"\)/);
+  assert.match(app, /container\.append\(cursor\)/);
+  assert.match(app, /attributeFilter:\s*\["open"\]/);
+});

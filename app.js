@@ -396,6 +396,10 @@ function getVisibleFilms() {
   if (minimumRating > 0) {
     items = items.filter((item) => (Number.parseFloat(item.rating) || 0) >= minimumRating);
   }
+  const yearFilter = document.querySelector("#catalog-year-filter").value;
+  if (yearFilter !== "all") {
+    items = items.filter((item) => window.moviexCatalogFilter.matchesYear(item.year, yearFilter));
+  }
   items = [...items];
   const sortBy = document.querySelector("#catalog-sort").value;
   if (sortBy === "title") {
@@ -579,6 +583,7 @@ function render() {
   const hasFilters = Boolean(query) || genre !== "all" || view !== "discover" ||
     document.querySelector("#catalog-type-filter").value !== "all" ||
     Number(document.querySelector("#catalog-rating-filter").value) > 0 ||
+    document.querySelector("#catalog-year-filter").value !== "all" ||
     document.querySelector("#catalog-sort").value !== "recent";
   const groups = hasFilters
     ? (visibleFilms.length ? [{
@@ -637,6 +642,7 @@ function render() {
   document.querySelectorAll(".chip").forEach((button) => button.classList.toggle("is-selected", button.dataset.genre === genre));
   document.querySelector("#watchlist-filter").hidden = view !== "saved";
   document.querySelector("#watchlist-filter-label").hidden = view !== "saved";
+  document.querySelector("#clear-history").hidden = view !== "history" || historyItems.length === 0;
   renderHero(homeData.trending[0] || homeData.movies[0] || null);
   renderContinueWatching();
   saveList();
@@ -1082,8 +1088,15 @@ function setupCustomCursor() {
   let y = Math.round(innerHeight / 2);
   let cursorFrame = null;
 
+  const syncCursorContainer = () => {
+    const topDialog = document.querySelector("dialog[open]");
+    const container = topDialog || document.body;
+    if (cursor.parentElement !== container) container.append(cursor);
+  };
+
   const updateCursor = () => {
     cursorFrame = null;
+    syncCursorContainer();
     cursor.style.left = `${x}px`;
     cursor.style.top = `${y}px`;
     tvCursorTarget?.classList.remove("tv-cursor-target");
@@ -1146,6 +1159,12 @@ function setupCustomCursor() {
   window.addEventListener("pointerdown", () => cursor.classList.add("is-pressing"));
   window.addEventListener("pointerup", () => cursor.classList.remove("is-pressing"));
   window.addEventListener("resize", queueCursorUpdate);
+  if ("MutationObserver" in window) {
+    const dialogObserver = new MutationObserver(syncCursorContainer);
+    document.querySelectorAll("dialog").forEach((dialogElement) => {
+      dialogObserver.observe(dialogElement, { attributes: true, attributeFilter: ["open"] });
+    });
+  }
   let cursorScrollFrame = null;
   window.addEventListener("scroll", () => {
     if (cursorScrollFrame) return;
@@ -3812,7 +3831,7 @@ document.addEventListener("click", async (event) => {
       document.querySelector("#admin-dialog").showModal();
       loadAdminPanel();
     } else if (target.dataset.profileAction === "recap") {
-      showToast("Az éves összefoglaló még nem érhető el.");
+      openRecap();
     } else {
       showToast("Ez a menüpont még nincs beállítva.");
     }
@@ -3913,6 +3932,7 @@ document.querySelector("#clear-filters").addEventListener("click", () => {
   document.querySelector("#catalog-type-filter").value = "all";
   document.querySelector("#catalog-rating-filter").value = "0";
   document.querySelector("#catalog-sort").value = "recent";
+  document.querySelector("#catalog-year-filter").value = "all";
   searchResults = null;
   searchPage = 1;
   searchTotalPages = 1;
@@ -3928,6 +3948,13 @@ document.querySelector("#watchlist-filter").addEventListener("change", render);
 document.querySelector("#catalog-sort").addEventListener("change", render);
 document.querySelector("#catalog-type-filter").addEventListener("change", render);
 document.querySelector("#catalog-rating-filter").addEventListener("change", render);
+document.querySelector("#catalog-year-filter").addEventListener("change", render);
+document.querySelector("#clear-history").addEventListener("click", () => {
+  historyItems = [];
+  saveHistory();
+  if (view === "history") render();
+  showToast("Az előzmények törölve.");
+});
 document.addEventListener("change", (event) => {
   const select = event.target.closest("[data-watchlist-status]");
   if (select) void updateWatchlistStatus(select.dataset.watchlistStatus, select.value);
@@ -4084,6 +4111,7 @@ document.querySelector("#tv-device-list").addEventListener("click", async (event
 });
 document.querySelector("#close-auth-dialog").addEventListener("click", () => document.querySelector("#auth-dialog").close());
 document.querySelector("#close-settings-dialog").addEventListener("click", () => document.querySelector("#settings-dialog").close());
+document.querySelector("#close-recap-dialog").addEventListener("click", () => document.querySelector("#recap-dialog").close());
 document.querySelector("#close-shortcuts-dialog")?.addEventListener("click", () => document.querySelector("#shortcuts-dialog").close());
 document.querySelector("#close-requests-dialog").addEventListener("click", () => document.querySelector("#requests-dialog").close());
 document.querySelector("#dialog-share")?.addEventListener("click", shareCurrentTitle);
@@ -5131,6 +5159,21 @@ function openSharedTitleFromUrl() {
   params.delete("tmdbId");
   history.replaceState(null, "", `${location.pathname}${params.toString() ? `?${params}` : ""}${location.hash}`);
   void openDetails(`${mediaType}:${tmdbId}`);
+}
+
+function openRecap() {
+  const recap = window.moviexRecap.summarize({
+    history: historyItems,
+    saved: [...saved.values()],
+    progress: [...watchProgress.values()]
+  });
+  document.querySelector("#recap-history-count").textContent = String(recap.historyCount);
+  document.querySelector("#recap-saved-count").textContent = String(recap.savedCount);
+  document.querySelector("#recap-progress-count").textContent = String(recap.progressCount);
+  document.querySelector("#recap-watched-minutes").textContent = String(recap.watchedMinutes);
+  document.querySelector("#recap-top-genre").textContent = recap.topGenre;
+  document.querySelector("#recap-recent-title").textContent = recap.recentTitle || "Még nincs";
+  document.querySelector("#recap-dialog").showModal();
 }
 
 const connectionStatus = document.querySelector("#connection-status");

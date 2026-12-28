@@ -48,7 +48,9 @@ After pairing a TV, use **TV-k és vezérlés** in the account menu or **Lejáts
 
 The personal list supports **to watch**, **started**, and **watched** statuses, with status filtering and sorting. On the home page, recommendations use genres from saved titles, browsing history, and playback progress against titles already loaded in the catalog. The appearance settings include a higher-contrast mode.
 
-Catalog discovery also supports title-type and minimum-rating filters, a surprise pick from the current results, and one-click resume buttons on cards with saved playback progress. These filters and random picks use the titles currently loaded in the browser.
+The profile menu includes a **2026 Recap** that summarizes local browsing history, saved titles, continued playback entries, saved playback minutes, the most frequent genre, and the latest opened title.
+
+Catalog discovery also supports title-type, minimum-rating, and release-year filters, a surprise pick from the current results, and one-click resume buttons on cards with saved playback progress. These filters and random picks use the titles currently loaded in the browser. The history view includes a button to clear the saved browsing history.
 
 The home page includes more genre chips and genre-specific rows. **Összes film** and **Összes sorozat** show their respective TMDB catalogs separately, with numbered page navigation; saved custom catalog titles are included on the first page.
 

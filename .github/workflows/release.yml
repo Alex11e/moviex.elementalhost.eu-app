@@ -97,10 +97,8 @@ jobs:
 
       - name: Check JavaScript and launcher tests
         run: |
-          node --check app.js
-          node --check server.js
-          node --check APP/ui/launch.js
-          node --test APP/tests/launch.test.js
+          npm run build
+          npm test
 
   release-desktop:
     name: Build ${{ matrix.platform }} installers
