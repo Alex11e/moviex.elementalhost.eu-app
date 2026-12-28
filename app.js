@@ -750,6 +750,7 @@ function updateAccountUi() {
   document.querySelector("#profile-admin-link").hidden = !isAdmin;
   document.querySelector("#profile-pair-device").hidden = !loggedIn;
   document.querySelector("#profile-tv-devices").hidden = !loggedIn;
+  document.querySelector("#profile-passkey-link").hidden = !loggedIn;
   document.querySelector("#dialog-send-tv").hidden = !loggedIn;
   document.querySelector("#watch-send-tv").hidden = !loggedIn;
   document.querySelector("#watch-connect-control").hidden = !loggedIn;
@@ -3807,6 +3808,8 @@ document.addEventListener("click", async (event) => {
       } else {
         openDevicePairDialog("computer");
       }
+    } else if (target.dataset.profileAction === "register-passkey") {
+      await registerPasskey();
     } else if (target.dataset.profileAction === "login") {
       openAuthDialog("login");
     } else if (target.dataset.profileAction === "logout") {
@@ -4695,16 +4698,27 @@ document.querySelector("#auth-support").addEventListener("click", () => {
 });
 document.querySelector("#auth-passkey").addEventListener("click", async () => {
   const errorElement = document.querySelector("#auth-error");
+  const submitButton = document.querySelector("#auth-passkey");
+  submitButton.disabled = true;
   try {
-    const response = await fetch("/api/auth/passkey/login-options", {
+    if (!window.MovieXPasskey?.isSupported) throw new Error("Ez a böngésző nem támogatja a passkey bejelentkezést.");
+    const result = await requestApi("/auth/passkey/login-options", { method: "POST" });
+    const credential = await window.MovieXPasskey.authenticate(result.options);
+    const login = await requestApi("/auth/passkey/login", {
       method: "POST",
-      headers: { "Content-Type": "application/json" }
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ challengeId: result.challengeId, credential })
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || "A passkey bejelentkezés nem érhető el.");
+    currentUser = login.user;
+    document.querySelector("#auth-dialog").close();
+    updateAccountUi();
+    await loadPersonalState();
+    showToast("Passkeyvel beléptél.");
   } catch (error) {
     errorElement.hidden = false;
     errorElement.textContent = error.message;
+  } finally {
+    submitButton.disabled = false;
   }
 });
 document.querySelector("#password-reset-request-back").addEventListener("click", () => openAuthDialog("login"));
@@ -5159,6 +5173,29 @@ function openSharedTitleFromUrl() {
   params.delete("tmdbId");
   history.replaceState(null, "", `${location.pathname}${params.toString() ? `?${params}` : ""}${location.hash}`);
   void openDetails(`${mediaType}:${tmdbId}`);
+}
+
+async function registerPasskey() {
+  if (!currentUser) {
+    showToast("Passkey hozzáadásához jelentkezz be.");
+    return;
+  }
+  if (!window.MovieXPasskey?.isSupported) {
+    showToast("Ez a böngésző nem támogatja a passkey létrehozását.");
+    return;
+  }
+  try {
+    const result = await requestApi("/auth/passkey/register-options", { method: "POST" });
+    const credential = await window.MovieXPasskey.create(result.options);
+    await requestApi("/auth/passkey/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ challengeId: result.challengeId, credential })
+    });
+    showToast("Passkey hozzáadva.");
+  } catch (error) {
+    showToast(`A passkey hozzáadása nem sikerült: ${error.message}`);
+  }
 }
 
 function openRecap() {

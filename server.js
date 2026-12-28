@@ -10,6 +10,12 @@ const express = require("express");
 const compression = require("compression");
 const { rateLimit } = require("express-rate-limit");
 const nodemailer = require("nodemailer");
+const {
+  generateAuthenticationOptions,
+  verifyAuthenticationResponse,
+  generateRegistrationOptions,
+  verifyRegistrationResponse
+} = require("@simplewebauthn/server");
 const db = require("./db");
 
 const app = express();
@@ -160,6 +166,7 @@ const pairingClaimRateLimit = rateLimit({
 });
 const PLAYBACK_LIMIT = 3;
 const PLAYBACK_LEASE_MS = 120 * 1000;
+const PASSKEY_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
 app.disable("x-powered-by");
 if (!Number.isInteger(TRUST_PROXY_HOPS) || TRUST_PROXY_HOPS < 0) {
@@ -520,6 +527,50 @@ async function createSession(user, response) {
     [hashSessionToken(token), user.id, expiresAt, new Date().toISOString()]
   );
   response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+}
+
+function webAuthnOrigin(request) {
+  return (PUBLIC_BASE_URL || `${request.protocol}://${request.get("host")}`).replace(/\/$/, "");
+}
+
+function webAuthnRpId(request) {
+  return new URL(webAuthnOrigin(request)).hostname;
+}
+
+async function createPasskeyChallenge(purpose, userId = null) {
+  const challengeId = crypto.randomBytes(32).toString("base64url");
+  const challenge = crypto.randomBytes(32).toString("base64url");
+  const now = Date.now();
+  await db.run("DELETE FROM passkey_challenges WHERE expires_at < ?", [now]);
+  await db.run(`
+    INSERT INTO passkey_challenges (challenge_id, challenge, purpose, user_id, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `, [challengeId, challenge, purpose, userId, now + PASSKEY_CHALLENGE_TTL_MS, new Date().toISOString()]);
+  return { challengeId, challenge };
+}
+
+async function consumePasskeyChallenge(challengeId, purpose, userId = null) {
+  if (typeof challengeId !== "string" || !challengeId) return null;
+  const row = await db.get(`
+    SELECT challenge, purpose, user_id, expires_at
+    FROM passkey_challenges
+    WHERE challenge_id = ?
+  `, [challengeId]);
+  if (!row || row.purpose !== purpose || row.expires_at < Date.now() ||
+      (userId === null ? row.user_id !== null : Number(row.user_id) !== userId)) {
+    return null;
+  }
+  const deleted = await db.run("DELETE FROM passkey_challenges WHERE challenge_id = ?", [challengeId]);
+  return deleted.changes === 1 ? row : null;
+}
+
+function parseAuthenticatorTransports(value) {
+  try {
+    const transports = JSON.parse(value || "[]");
+    return Array.isArray(transports) ? transports : [];
+  } catch {
+    return [];
+  }
 }
 
 app.use(async (request, response, next) => {
@@ -2155,11 +2206,184 @@ app.post("/api/auth/logout", async (request, response, next) => {
   }
 });
 
-app.post("/api/auth/passkey/login-options", (request, response) => {
-  response.status(503).json({
-    code: "passkey_not_configured",
-    message: "A passkey bejelentkezés szerveroldali WebAuthn-végpontjai még nincs bekötve."
-  });
+app.post("/api/auth/passkey/login-options", authRateLimit, async (request, response, next) => {
+  try {
+    const { challengeId, challenge } = await createPasskeyChallenge("login");
+    const options = await generateAuthenticationOptions({
+      rpID: webAuthnRpId(request),
+      challenge,
+      userVerification: "preferred"
+    });
+    response.json({ challengeId, options });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth/passkey/login", authRateLimit, async (request, response, next) => {
+  const body = request.body || {};
+  const challengeId = typeof body.challengeId === "string" ? body.challengeId : "";
+  const credential = body.credential;
+  if (!challengeId || !credential || typeof credential.id !== "string") {
+    return response.status(400).json({
+      code: "invalid_passkey",
+      message: "Érvénytelen passkey válasz."
+    });
+  }
+  try {
+    const challenge = await consumePasskeyChallenge(challengeId, "login");
+    if (!challenge) {
+      return response.status(400).json({
+        code: "passkey_challenge_expired",
+        message: "A passkey művelet lejárt. Indítsd újra a bejelentkezést."
+      });
+    }
+    const stored = await db.get(`
+      SELECT credential_id, user_id, public_key, counter, transports
+      FROM passkey_credentials
+      WHERE credential_id = ?
+    `, [credential.id]);
+    if (!stored) {
+      return response.status(401).json({
+        code: "passkey_not_found",
+        message: "Ez a passkey nincs hozzárendelve egy MovieX-fiókhoz."
+      });
+    }
+    const verification = await verifyAuthenticationResponse({
+      response: credential,
+      expectedChallenge: challenge.challenge,
+      expectedOrigin: webAuthnOrigin(request),
+      expectedRPID: webAuthnRpId(request),
+      credential: {
+        id: stored.credential_id,
+        publicKey: Buffer.from(stored.public_key, "base64url"),
+        counter: Number(stored.counter),
+        transports: parseAuthenticatorTransports(stored.transports)
+      }
+    });
+    if (!verification.verified) {
+      return response.status(401).json({
+        code: "passkey_verification_failed",
+        message: "A passkey ellenőrzése sikertelen."
+      });
+    }
+    await db.run(`
+      UPDATE passkey_credentials
+      SET counter = ?, device_type = ?, backed_up = ?, updated_at = ?
+      WHERE credential_id = ?
+    `, [
+      verification.authenticationInfo.newCounter,
+      verification.authenticationInfo.credentialDeviceType,
+      verification.authenticationInfo.credentialBackedUp ? 1 : 0,
+      new Date().toISOString(),
+      stored.credential_id
+    ]);
+    const user = await db.get(
+      "SELECT id, email, role, created_at FROM users WHERE id = ?",
+      [stored.user_id]
+    );
+    if (!user) {
+      return response.status(401).json({
+        code: "passkey_user_missing",
+        message: "A passkeyhez tartozó fiók nem található."
+      });
+    }
+    await createSession(user, response);
+    response.json({ user: publicUser(user) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth/passkey/register-options", requireAuth, authRateLimit, async (request, response, next) => {
+  try {
+    const credentials = await db.all(`
+      SELECT credential_id, transports
+      FROM passkey_credentials
+      WHERE user_id = ?
+    `, [request.user.id]);
+    const { challengeId, challenge } = await createPasskeyChallenge("register", request.user.id);
+    const options = await generateRegistrationOptions({
+      rpName: "MovieX",
+      rpID: webAuthnRpId(request),
+      userName: request.user.email,
+      userDisplayName: request.user.email,
+      userID: Buffer.from(String(request.user.id)),
+      challenge,
+      attestationType: "none",
+      excludeCredentials: credentials.map((credential) => ({
+        id: credential.credential_id,
+        transports: parseAuthenticatorTransports(credential.transports)
+      })),
+      authenticatorSelection: {
+        residentKey: "preferred",
+        userVerification: "preferred"
+      }
+    });
+    response.json({ challengeId, options });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth/passkey/register", requireAuth, authRateLimit, async (request, response, next) => {
+  const body = request.body || {};
+  const challengeId = typeof body.challengeId === "string" ? body.challengeId : "";
+  const credential = body.credential;
+  if (!challengeId || !credential || typeof credential.id !== "string") {
+    return response.status(400).json({
+      code: "invalid_passkey",
+      message: "Érvénytelen passkey regisztráció."
+    });
+  }
+  try {
+    const challenge = await consumePasskeyChallenge(challengeId, "register", request.user.id);
+    if (!challenge) {
+      return response.status(400).json({
+        code: "passkey_challenge_expired",
+        message: "A passkey művelet lejárt. Indítsd újra a hozzáadást."
+      });
+    }
+    const verification = await verifyRegistrationResponse({
+      response: credential,
+      expectedChallenge: challenge.challenge,
+      expectedOrigin: webAuthnOrigin(request),
+      expectedRPID: webAuthnRpId(request),
+      requireUserVerification: false
+    });
+    if (!verification.verified) {
+      return response.status(400).json({
+        code: "passkey_verification_failed",
+        message: "A passkey regisztráció ellenőrzése sikertelen."
+      });
+    }
+    const registered = verification.registrationInfo.credential;
+    await db.run(`
+      INSERT INTO passkey_credentials (
+        credential_id, user_id, public_key, counter, transports,
+        device_type, backed_up, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [
+      registered.id,
+      request.user.id,
+      Buffer.from(registered.publicKey).toString("base64url"),
+      registered.counter,
+      JSON.stringify(registered.transports || []),
+      verification.registrationInfo.credentialDeviceType,
+      verification.registrationInfo.credentialBackedUp ? 1 : 0,
+      new Date().toISOString(),
+      new Date().toISOString()
+    ]);
+    response.status(201).json({ ok: true });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE" || error.code === "ER_DUP_ENTRY") {
+      return response.status(409).json({
+        code: "passkey_already_registered",
+        message: "Ez a passkey már hozzá van rendelve egy fiókhoz."
+      });
+    }
+    next(error);
+  }
 });
 
 app.post("/api/auth/password-reset/request", authRateLimit, async (request, response, next) => {

@@ -5,7 +5,7 @@
   "description": "TMDB-alapú filmes katalógus webapp",
   "scripts": {
     "start": "node server.js",
-    "build": "node --check app.js && node --check server.js && node --check service-worker.js && node --check APP/ui/launch.js && node --check js/public-api.js && node --check js/video-source-policy.js && node --check js/tv-platform.js && node --check js/recap.js && node --check js/catalog-filter.js && node --check js/turnstile.js && node --check js/maintenance.js",
+    "build": "node --check app.js && node --check server.js && node --check db.js && node --check service-worker.js && node --check APP/ui/launch.js && node --check js/public-api.js && node --check js/video-source-policy.js && node --check js/tv-platform.js && node --check js/recap.js && node --check js/catalog-filter.js && node --check js/turnstile.js && node --check js/maintenance.js",
     "test": "node --test",
     "tauri": "tauri"
   },
@@ -13,6 +13,7 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@simplewebauthn/server": "^14.2.1",
     "@tauri-apps/api": "^2.0.0",
     "@tauri-apps/cli": "2.13.1",
     "@tauri-apps/plugin-dialog": "^2.0.0",

@@ -78,6 +78,27 @@ const db = {
           created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS passkey_challenges (
+          challenge_id TEXT PRIMARY KEY,
+          challenge TEXT NOT NULL,
+          purpose TEXT NOT NULL CHECK (purpose IN ('login', 'register')),
+          user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+          expires_at INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS passkey_credentials (
+          credential_id TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          public_key TEXT NOT NULL,
+          counter INTEGER NOT NULL DEFAULT 0,
+          transports TEXT NOT NULL DEFAULT '[]',
+          device_type TEXT NOT NULL DEFAULT 'singleDevice',
+          backed_up INTEGER NOT NULL DEFAULT 0 CHECK (backed_up IN (0, 1)),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS admin_password_resets (
           token_hash TEXT PRIMARY KEY,
           created_at TEXT NOT NULL
@@ -196,6 +217,8 @@ const db = {
         );
 
         CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
+        CREATE INDEX IF NOT EXISTS passkey_challenges_expiry_idx ON passkey_challenges(expires_at);
+        CREATE INDEX IF NOT EXISTS passkey_credentials_user_idx ON passkey_credentials(user_id);
         CREATE INDEX IF NOT EXISTS users_created_idx ON users(created_at);
         CREATE INDEX IF NOT EXISTS catalog_titles_added_idx ON catalog_titles(added_at);
         CREATE INDEX IF NOT EXISTS watch_progress_user_idx ON watch_progress(user_id, updated_at);
@@ -298,6 +321,35 @@ const db = {
         PRIMARY KEY (token_hash),
         KEY sessions_expiry_idx (expires_at),
         CONSTRAINT sessions_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS passkey_challenges (
+        challenge_id CHAR(64) NOT NULL,
+        challenge VARCHAR(255) NOT NULL,
+        purpose ENUM('login', 'register') NOT NULL,
+        user_id BIGINT UNSIGNED NULL,
+        expires_at BIGINT UNSIGNED NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (challenge_id),
+        KEY passkey_challenges_expiry_idx (expires_at),
+        CONSTRAINT passkey_challenges_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS passkey_credentials (
+        credential_id VARCHAR(512) NOT NULL,
+        user_id BIGINT UNSIGNED NOT NULL,
+        public_key TEXT NOT NULL,
+        counter BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        transports TEXT NOT NULL,
+        device_type VARCHAR(32) NOT NULL DEFAULT 'singleDevice',
+        backed_up TINYINT UNSIGNED NOT NULL DEFAULT 0,
+        created_at VARCHAR(32) NOT NULL,
+        updated_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (credential_id),
+        KEY passkey_credentials_user_idx (user_id),
+        CONSTRAINT passkey_credentials_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
     await pool.query(`
