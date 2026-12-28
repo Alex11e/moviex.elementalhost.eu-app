@@ -1093,13 +1093,19 @@ function setupCustomCursor() {
     const topDialog = document.querySelector("dialog[open]");
     const container = topDialog || document.body;
     if (cursor.parentElement !== container) container.append(cursor);
+    return container;
   };
 
   const updateCursor = () => {
     cursorFrame = null;
-    syncCursorContainer();
-    cursor.style.left = `${x}px`;
-    cursor.style.top = `${y}px`;
+    const container = syncCursorContainer();
+    const containerRect = container.getBoundingClientRect();
+    const relativeX = container === document.body ? x : x - containerRect.left;
+    const relativeY = container === document.body ? y : y - containerRect.top;
+    cursor.style.left = `${relativeX}px`;
+    cursor.style.top = `${relativeY}px`;
+    cursor.style.zIndex = "2147483647";
+    cursor.style.visibility = "visible";
     tvCursorTarget?.classList.remove("tv-cursor-target");
     const element = document.elementFromPoint(x, y)?.closest(
       "button,a,input,select,label,[role='button'],[tabindex]:not([tabindex='-1'])"
@@ -1112,6 +1118,29 @@ function setupCustomCursor() {
     if (cursorFrame) return;
     cursorFrame = requestAnimationFrame(updateCursor);
   };
+  const configureIframeCursor = (iframe) => {
+    if (iframe.dataset.moviexCustomCursor === "true") return;
+    iframe.dataset.moviexCustomCursor = "true";
+    iframe.style.cursor = "none";
+    iframe.style.pointerEvents = "auto";
+    iframe.addEventListener("pointerenter", (event) => {
+      x = event.clientX;
+      y = event.clientY;
+      queueCursorUpdate();
+    }, { passive: true });
+    iframe.addEventListener("pointermove", (event) => {
+      x = event.clientX;
+      y = event.clientY;
+      queueCursorUpdate();
+    }, { passive: true });
+  };
+  document.querySelectorAll("iframe").forEach(configureIframeCursor);
+  if ("MutationObserver" in window) {
+    const iframeObserver = new MutationObserver(() => {
+      document.querySelectorAll("iframe").forEach(configureIframeCursor);
+    });
+    iframeObserver.observe(document.body, { childList: true, subtree: true });
+  }
 
   const move = (dx, dy) => {
     x = Math.max(10, Math.min(innerWidth - 10, x + dx));
@@ -3115,7 +3144,6 @@ async function playVideoSource(type, sourceUrl, resumeSeconds = 0, adblockMode =
     iframe.src = url.href;
     iframe.title = "Külső videóoldal";
     iframe.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
-    iframe.allowFullscreen = true;
     iframe.referrerPolicy = "no-referrer";
     iframe.loading = "lazy";
     const { effectiveAdblock, policy } = window.moviexVideoSourcePolicy.applyIframePolicy(
@@ -3308,7 +3336,6 @@ async function playWatchSource(index) {
   iframe.src = url.href;
   iframe.title = document.querySelector("#watch-episode-title").textContent;
   iframe.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
-  iframe.allowFullscreen = true;
   iframe.referrerPolicy = "no-referrer";
   iframe.loading = "eager";
   const policy = videoSourcePolicy(url.href);

@@ -1941,7 +1941,7 @@ dependencies = [
 
 [[package]]
 name = "moviex-connect"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "reqwest 0.12.28",
  "serde",

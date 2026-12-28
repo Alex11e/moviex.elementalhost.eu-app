@@ -73,12 +73,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
+set "DIRTY_WORKTREE="
 git status --porcelain --untracked-files=all | findstr /r /c:"." >nul
-if not errorlevel 1 (
-    popd
-    echo The working tree must be clean. Commit or safely save your existing changes first.
-    exit /b 1
-)
+if not errorlevel 1 set "DIRTY_WORKTREE=1"
 
 git show-ref --verify --quiet "refs/tags/%MOVIEX_TAG%"
 if not errorlevel 1 (
@@ -96,7 +93,8 @@ if defined REMOTE_TAG (
 
 echo.
 echo This will update the app version, run tests, build Windows installers,
-echo commit the version files, create tag %MOVIEX_TAG%, and push the branch and tag.
+if defined DIRTY_WORKTREE echo commit all existing working-tree changes,
+echo create tag %MOVIEX_TAG%, and push the branch and tag.
 choice /c YN /n /m "Continue? [Y/N] "
 if errorlevel 2 (
     popd
@@ -131,7 +129,7 @@ popd
 
 git diff --check
 if errorlevel 1 goto :failed
-git add -- APP\Cargo.toml APP\Cargo.lock APP\tauri.conf.json
+git add --all
 if errorlevel 1 goto :failed
 git diff --cached --quiet
 if errorlevel 2 goto :failed

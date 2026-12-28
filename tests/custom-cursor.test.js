@@ -24,3 +24,19 @@ test("custom cursor follows the active top-layer dialog", () => {
   assert.match(app, /container\.append\(cursor\)/);
   assert.match(app, /attributeFilter:\s*\["open"\]/);
 });
+
+test("iframe cursors are hidden and tracked", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  const css = fs.readFileSync(path.join(__dirname, "..", "styles.css"), "utf8");
+  assert.match(app, /iframe\.style\.cursor = "none"/);
+  assert.match(app, /iframe\.addEventListener\("pointerenter"/);
+  assert.match(app, /iframe\.addEventListener\("pointermove"/);
+  assert.match(css, /html\.custom-cursor-enabled iframe\s*\{[^}]*cursor:\s*none\s*!important/);
+});
+
+test("dialog cursor coordinates are relative to the dialog", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  assert.match(app, /x - containerRect\.left/);
+  assert.match(app, /y - containerRect\.top/);
+  assert.match(app, /zIndex = "2147483647"/);
+});

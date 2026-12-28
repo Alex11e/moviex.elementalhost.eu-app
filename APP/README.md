@@ -42,13 +42,13 @@ Run the launcher-routing tests with `node --test tests/launch.test.js`.
 
 ## GitHub releases
 
-The workflow in `.github/workflows/release.yml` validates a release tag and publishes Windows, Linux, and macOS installers. To release from Windows, first commit the workflow and release scripts, make sure the working tree is clean and `origin` points to the GitHub repository, then double-click `APP\release.bat` and enter a version such as `v1.2.3`, or run it with the version as an argument:
+The workflow in `.github/workflows/release.yml` validates a release tag and publishes Windows, Linux, and macOS installers. To release from Windows, first commit the workflow and release scripts, make sure `origin` points to the GitHub repository, then double-click `APP\release.bat` and enter a version such as `v1.2.3`, or run it with the version as an argument:
 
 ```bat
 APP\release.bat v1.2.3
 ```
 
-The script checks for Git, Rust/Cargo, Node.js, and Windows PowerShell; updates the Cargo manifest, lockfile, and Tauri config versions; runs the Rust and launcher tests; builds the Windows MSI/NSIS installers; commits version changes when needed, then pushes the version tag. GitHub Actions builds and publishes the platform installers to the matching GitHub Release. Do not create the tag manually before running the script.
+The script checks for Git, Rust/Cargo, Node.js, and Windows PowerShell; updates the Cargo manifest, lockfile, and Tauri config versions; runs the Rust and launcher tests; builds the Windows MSI/NSIS installers; commits all existing working-tree changes and version changes, then pushes the version tag. GitHub Actions builds and publishes the platform installers to the matching GitHub Release. Do not create the tag manually before running the script.
 
 Android and Android TV builds are opt-in. Set the repository variable `MOVIEX_ANDROID_RELEASE` to `true`, and add the repository secrets `ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`; `ANDROID_STORE_PASSWORD` is optional and defaults to the key password. The workflow creates a signed APK, enables the Android TV launcher, and sets the Android version name from the tag. It does not create an AAB or submit to Google Play.
 
