@@ -83,6 +83,9 @@ const STATIC_FILES = new Map([
   ["/service-worker.js", "service-worker.js"],
   ["/icon.svg", "icon.svg"],
   ["/js/passkey-utils.js", "js/passkey-utils.js"],
+  ["/js/public-api.js", "js/public-api.js"],
+  ["/js/video-source-policy.js", "js/video-source-policy.js"],
+  ["/js/tv-platform.js", "js/tv-platform.js"],
   ["/js/maintenance.js", "js/maintenance.js"],
   ["/js/site-announcements.js", "js/site-announcements.js"],
   ["/js/turnstile.js", "js/turnstile.js"],
@@ -654,8 +657,26 @@ function inferAdblockMode(value) {
   return "off";
 }
 
+function isVoeSource(value) {
+  if (typeof value !== "string") return false;
+  try {
+    const host = new URL(value.trim()).hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+    return host === "voe.sx" || host.endsWith(".voe.sx");
+  } catch {
+    return false;
+  }
+}
+
 function normalizeAdblockMode(value, url) {
+  if (isVoeSource(url)) return "off";
   return ["auto", "on", "off"].includes(value) ? value : inferAdblockMode(url);
+}
+
+function normalizeMediaLinkAdblock(link) {
+  return {
+    ...link,
+    adblock_mode: normalizeAdblockMode(link.adblock_mode, link.url)
+  };
 }
 
 const VIDEA_ORIGIN = "https://videa.hu";
@@ -1551,7 +1572,7 @@ app.get("/api/video-links/:mediaType/:tmdbId", async (request, response) => {
       ORDER BY id
     `, [mediaType, tmdbId]);
   }
-  response.json({ links });
+  response.json({ links: links.map(normalizeMediaLinkAdblock) });
 });
 
 app.get("/api/auth/me", (request, response) => {
@@ -3028,7 +3049,7 @@ app.get("/api/admin/video-links", requireAdmin, async (request, response) => {
       ORDER BY id DESC
     `, [mediaType, tmdbId]);
   }
-  response.json({ links });
+  response.json({ links: links.map(normalizeMediaLinkAdblock) });
 });
 
 app.get("/api/admin/source-directory", requireAdmin, async (request, response, next) => {
@@ -3043,7 +3064,12 @@ app.get("/api/admin/source-directory", requireAdmin, async (request, response, n
     `, [limit, offset]);
     const count = await db.get("SELECT COUNT(*) AS total FROM media_links");
     response.set("Cache-Control", "no-store");
-    response.json({ sources, total: Number(count.total || 0), limit, offset });
+    response.json({
+      sources: sources.map(normalizeMediaLinkAdblock),
+      total: Number(count.total || 0),
+      limit,
+      offset
+    });
   } catch (error) {
     next(error);
   }

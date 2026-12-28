@@ -30,8 +30,10 @@
       .launcher-progress { animation: app-progress-enter .35s .12s ease-out both; }
       #launcher-retry { animation: app-copy-rise .25s ease-out both; }
       #app-tv-cursor { position: fixed; z-index: 99999; width: 26px; height: 26px; border: 3px solid #c5f36b; border-radius: 50%; transform: translate(-50%,-50%); pointer-events: none; filter: drop-shadow(0 3px 8px #000); }
+      #app-tv-cursor::before { content: ""; position: absolute; inset: -9px; border: 1px solid #ffffff73; border-radius: 50%; }
       #app-tv-cursor::after { content: ""; position: absolute; width: 5px; height: 5px; left: 50%; top: 50%; border-radius: 50%; background: #fff; transform: translate(-50%,-50%); }
-      .android-tv, .android-tv * { cursor: none !important; }
+      #app-tv-cursor.is-active { width: 34px; height: 34px; border-color: #fff; }
+      .custom-cursor-enabled, .custom-cursor-enabled * { cursor: none !important; }
       .app-tv-target { outline: 3px solid #c5f36b !important; outline-offset: 5px !important; }
       .app-launch-status-dot { display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: #c5f36b; box-shadow: 0 0 12px #c5f36b; animation: app-status-pulse 1.4s ease-out infinite; }
       .launcher a::after { content: ""; display: inline-block; width: 5px; height: 5px; margin-left: 8px; border-radius: 50%; background: currentColor; opacity: .45; }

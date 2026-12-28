@@ -2,9 +2,13 @@
   async function start() {
     if (location.pathname.includes("admin.html")) return;
     try {
-      const response = await fetch("/api/public-maintenance", { headers: { Accept: "application/json" } });
-      const data = await response.json();
-      if (!response.ok) return;
+      const data = window.moviexRequestJson
+        ? await window.moviexRequestJson("/api/public-maintenance", { cacheTtlMs: 30 * 1000 })
+        : await fetch("/api/public-maintenance", { headers: { Accept: "application/json" } }).then(async (response) => {
+          if (!response.ok) return null;
+          return response.json();
+        });
+      if (!data) return;
       if (!data.active) {
         const script = document.createElement("script");
         script.src = "/js/site-announcements.js";

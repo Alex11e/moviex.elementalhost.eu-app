@@ -15,6 +15,36 @@ function destinationFor(userAgent) {
   return destination;
 }
 
+function createsCustomCursor(userAgent) {
+  let cursorCreated = false;
+  const cursor = {
+    style: {},
+    classList: { toggle() {} },
+    setAttribute() {}
+  };
+  const document = {
+    documentElement: { classList: { add() {} } },
+    body: { append: () => { cursorCreated = true; } },
+    createElement: () => cursor,
+    elementFromPoint: () => null,
+    querySelector: () => null
+  };
+  vm.runInNewContext(launcher, {
+    navigator: { userAgent, onLine: true },
+    document,
+    innerWidth: 1280,
+    innerHeight: 720,
+    requestAnimationFrame: (callback) => callback(),
+    localStorage: { setItem() {} },
+    window: {
+      location: { replace() {} },
+      addEventListener() {},
+      requestAnimationFrame: (callback) => callback()
+    }
+  });
+  return cursorCreated;
+}
+
 test("Android TV launches the pairing route", () => {
   assert.equal(
     destinationFor("Mozilla/5.0 (Linux; Android 12; AFTMM Build/TV; wv)"),
@@ -29,6 +59,7 @@ test("Android TV launches the pairing route", () => {
 test("Streaming boxes launch the pairing route", () => {
   const boxes = [
     "Mozilla/5.0 (Linux; Android 12; Chromecast with Google TV) AppleWebKit/537.36",
+    "Mozilla/5.0 (Linux; Android 12; Google TV) AppleWebKit/537.36",
     "Mozilla/5.0 (Linux; Android 11; MI Box 4) AppleWebKit/537.36",
     "Mozilla/5.0 (Linux; Android 9; Xiaomi TV Box) AppleWebKit/537.36",
     "Mozilla/5.0 (Linux; Android 11; NVIDIA SHIELD TV) AppleWebKit/537.36",
@@ -49,5 +80,12 @@ test("Android phones and desktop computers launch the regular website", () => {
   assert.equal(
     destinationFor("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"),
     "https://moviex.elementalhost.eu/"
+  );
+});
+
+test("Desktop launcher also creates the custom cursor", () => {
+  assert.equal(
+    createsCustomCursor("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"),
+    true
   );
 });

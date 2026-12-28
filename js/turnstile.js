@@ -49,9 +49,12 @@
   }
 
   async function initialize() {
-    const response = await fetch("/api/public-config", { headers: { Accept: "application/json" } });
-    if (!response.ok) throw new Error("A CAPTCHA beállításai nem tölthetők be.");
-    const data = await response.json();
+    const data = window.moviexRequestJson
+      ? await window.moviexRequestJson("/api/public-config", { cacheTtlMs: 5 * 60 * 1000 })
+      : await fetch("/api/public-config", { headers: { Accept: "application/json" } }).then(async (response) => {
+        if (!response.ok) throw new Error("A CAPTCHA beállításai nem tölthetők be.");
+        return response.json();
+      });
     const config = data.turnstile || {};
     required = Boolean(config.required);
     siteKey = typeof config.siteKey === "string" ? config.siteKey : "";

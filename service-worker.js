@@ -1,8 +1,9 @@
-const CACHE_NAME = "moviex-shell-v38";
-const RUNTIME_CACHE = "moviex-runtime-v38";
+const CACHE_NAME = "moviex-shell-v41";
+const RUNTIME_CACHE = "moviex-runtime-v41";
 const APP_SHELL = [
   "./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest", "./icon.svg",
-  "./js/passkey-utils.js", "./js/maintenance.js", "./js/site-announcements.js",
+  "./js/passkey-utils.js", "./js/public-api.js", "./js/video-source-policy.js", "./js/tv-platform.js",
+  "./js/maintenance.js", "./js/site-announcements.js",
   "./js/turnstile.js", "./js/support-chat-widget.js", "./js/support-chat.js", "./js/support-chat.css"
 ];
 

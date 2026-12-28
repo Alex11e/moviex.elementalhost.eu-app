@@ -16,6 +16,9 @@
     <link rel="stylesheet" href="./js/support-chat.css">
     <title>MovieX — filmek, amik megtalálnak</title>
     <script src="./js/passkey-utils.js" defer></script>
+    <script src="./js/public-api.js" defer></script>
+    <script src="./js/video-source-policy.js" defer></script>
+    <script src="./js/tv-platform.js" defer></script>
     <script src="./js/turnstile.js" defer></script>
     <script src="./js/support-chat-widget.js" defer></script>
     <script src="./js/support-chat.js" defer></script>
@@ -395,6 +398,8 @@
         </section>
         <section class="settings-panel" data-settings-panel="appearance" hidden>
           <label class="setting-row"><span><strong>Nagyobb kontraszt</strong><small>Erősebb szöveg- és fókuszjelölés.</small></span><input type="checkbox" data-setting="highContrast"></label>
+          <label class="setting-row"><span><strong>Saját kurzor</strong><small>A MovieX saját kurzora minden eszközön és bemeneten.</small></span><input type="checkbox" data-setting="customCursor"></label>
+          <label class="setting-row"><span><strong>Telepítés gomb</strong><small>A PWA telepítésgomb megjelenítése a felső sávban.</small></span><input type="checkbox" data-setting="showInstallButton"></label>
           <div class="setting-row setting-theme-row"><span><strong>Válassz témát</strong><small>Állítsd be a kiemelőszínt.</small></span>
             <div class="theme-options" role="group" aria-label="Témaszín">
               <button type="button" data-theme="#c5f36b" aria-label="Zöld téma"></button>

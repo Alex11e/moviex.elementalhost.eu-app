@@ -14,28 +14,36 @@
     document.documentElement.classList.add(tvDevice ? "android-tv" : (/Android/i.test(ua) ? "android-phone" : "desktop-app"));
   }
 
-  if (tvDevice && typeof document !== "undefined") {
+  if (typeof document !== "undefined") {
     const cursor = document.createElement("div");
     cursor.id = "app-tv-cursor";
     cursor.setAttribute("aria-hidden", "true");
     document.body.append(cursor);
+    document.documentElement.classList.add("custom-cursor-enabled");
     let x = Math.round(innerWidth / 2);
     let y = Math.round(innerHeight / 2);
     let target = null;
+    let cursorFrame = null;
     const update = () => {
+      cursorFrame = null;
       cursor.style.left = `${x}px`;
       cursor.style.top = `${y}px`;
       target?.classList.remove("app-tv-target");
       target = document.elementFromPoint(x, y)?.closest("a,button,[role='button'],[tabindex]:not([tabindex='-1'])");
       target?.classList.add("app-tv-target");
+      cursor.classList.toggle("is-active", Boolean(target));
     };
-    window.addEventListener("keydown", (event) => {
+    const queueUpdate = () => {
+      if (cursorFrame) return;
+      cursorFrame = requestAnimationFrame(update);
+    };
+    if (tvDevice) window.addEventListener("keydown", (event) => {
       const direction = { ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24] }[event.key];
       if (direction) {
         event.preventDefault();
         x = Math.max(10, Math.min(innerWidth - 10, x + direction[0]));
         y = Math.max(10, Math.min(innerHeight - 10, y + direction[1]));
-        update();
+        queueUpdate();
       } else if (event.key === "Enter" || event.key === "NumpadEnter") {
         if (target) {
           event.preventDefault();
@@ -43,7 +51,12 @@
         }
       }
     });
-    update();
+    window.addEventListener("pointermove", (event) => {
+      x = event.clientX;
+      y = event.clientY;
+      queueUpdate();
+    }, { passive: true });
+    queueUpdate();
   }
 
   const status = typeof document !== "undefined" ? document.querySelector("#launcher-status") : null;

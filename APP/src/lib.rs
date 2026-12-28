@@ -1,34 +1,27 @@
-#[cfg(not(mobile))]
 use serde::Deserialize;
 #[cfg(not(mobile))]
-use tauri::{
-    menu::{Menu, MenuItem},
-    Manager, WebviewUrl, WebviewWindowBuilder,
-};
-#[cfg(not(mobile))]
+use tauri::menu::{Menu, MenuItem};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(mobile)]
+use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
-#[cfg(not(mobile))]
 const MOVIEX_ORIGIN: &str = "https://moviex.elementalhost.eu";
-#[cfg(not(mobile))]
 const MOVIEX_RELEASES_API: &str =
     "https://api.github.com/repos/Alex11e/moviex.elementalhost.eu-app/releases/latest";
 
-#[cfg(not(mobile))]
 #[derive(Deserialize)]
 struct GithubRelease {
     tag_name: String,
     assets: Vec<GithubAsset>,
 }
 
-#[cfg(not(mobile))]
 #[derive(Deserialize)]
 struct GithubAsset {
     name: String,
     browser_download_url: String,
 }
 
-#[cfg(not(mobile))]
 fn version_parts(version: &str) -> Option<(u64, u64, u64)> {
     let normalized = version.trim().trim_start_matches('v');
     let core = normalized.split('-').next()?;
@@ -40,7 +33,6 @@ fn version_parts(version: &str) -> Option<(u64, u64, u64)> {
     ))
 }
 
-#[cfg(not(mobile))]
 fn is_newer(latest: &str, current: &str) -> bool {
     match (version_parts(latest), version_parts(current)) {
         (Some(latest), Some(current)) => latest > current,
@@ -48,7 +40,6 @@ fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
-#[cfg(not(mobile))]
 fn select_update_asset(release: &GithubRelease) -> Option<&GithubAsset> {
     #[cfg(target_os = "windows")]
     {
@@ -92,10 +83,40 @@ fn select_update_asset(release: &GithubRelease) -> Option<&GithubAsset> {
             name.ends_with(".appimage")
         })
     }
+    #[cfg(target_os = "android")]
+    {
+        release
+            .assets
+            .iter()
+            .find(|asset| {
+                asset.name.to_ascii_lowercase().ends_with(".apk")
+                    && !asset.name.to_ascii_lowercase().contains("universal")
+            })
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|asset| asset.name.to_ascii_lowercase().ends_with(".apk"))
+            })
+    }
+    #[cfg(target_os = "ios")]
+    {
+        release
+            .assets
+            .iter()
+            .find(|asset| asset.name.to_ascii_lowercase().ends_with(".ipa"))
+    }
 }
 
-#[cfg(not(mobile))]
-async fn check_and_download_update() -> Result<(), String> {
+#[cfg(target_os = "ios")]
+fn select_update_manifest(release: &GithubRelease) -> Option<&GithubAsset> {
+    release
+        .assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case("moviex-connect-ios.plist"))
+}
+
+async fn check_and_download_update(_app: &tauri::AppHandle) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .user_agent("MovieX-Connect")
         .build()
@@ -115,52 +136,79 @@ async fn check_and_download_update() -> Result<(), String> {
     }
     let asset = select_update_asset(&release)
         .ok_or_else(|| "No compatible release asset found.".to_string())?;
-    let bytes = client
-        .get(&asset.browser_download_url)
-        .send()
-        .await
-        .map_err(|error| error.to_string())?
-        .error_for_status()
-        .map_err(|error| error.to_string())?
-        .bytes()
-        .await
-        .map_err(|error| error.to_string())?;
-    let path = std::env::temp_dir().join(&asset.name);
-    std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
 
-    #[cfg(target_os = "windows")]
-    std::process::Command::new(&path)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    #[cfg(target_os = "macos")]
-    std::process::Command::new("open")
-        .arg(&path)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    #[cfg(target_os = "linux")]
+    #[cfg(target_os = "android")]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = std::fs::metadata(&path)
+        _app.opener()
+            .open_url(asset.browser_download_url.clone(), None::<&str>)
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "ios")]
+    {
+        let manifest = select_update_manifest(&release)
+            .ok_or_else(|| "No iOS install manifest found.".to_string())?;
+        let manifest_url =
+            Url::parse(&manifest.browser_download_url).map_err(|error| error.to_string())?;
+        let install_url = format!(
+            "itms-services://?action=download-manifest&url={}",
+            manifest_url
+        );
+        _app.opener()
+            .open_url(install_url, None::<&str>)
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    #[cfg(not(mobile))]
+    {
+        let bytes = client
+            .get(&asset.browser_download_url)
+            .send()
+            .await
             .map_err(|error| error.to_string())?
-            .permissions();
-        permissions.set_mode(permissions.mode() | 0o111);
-        std::fs::set_permissions(&path, permissions).map_err(|error| error.to_string())?;
-        std::process::Command::new("xdg-open")
+            .error_for_status()
+            .map_err(|error| error.to_string())?
+            .bytes()
+            .await
+            .map_err(|error| error.to_string())?;
+        let path = std::env::temp_dir().join(&asset.name);
+        std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+
+        #[cfg(target_os = "windows")]
+        std::process::Command::new(&path)
             .arg(&path)
             .spawn()
             .map_err(|error| error.to_string())?;
+        #[cfg(target_os = "macos")]
+        std::process::Command::new("open")
+            .arg(&path)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&path)
+                .map_err(|error| error.to_string())?
+                .permissions();
+            permissions.set_mode(permissions.mode() | 0o111);
+            std::fs::set_permissions(&path, permissions).map_err(|error| error.to_string())?;
+            std::process::Command::new("xdg-open")
+                .arg(&path)
+                .spawn()
+                .map_err(|error| error.to_string())?;
+        }
     }
     Ok(())
 }
 
-#[cfg(not(mobile))]
 #[derive(Clone, Copy)]
 enum SitePage {
     Home,
     TvPairing,
 }
 
-#[cfg(not(mobile))]
 impl SitePage {
     fn window_label(self) -> &'static str {
         match self {
@@ -191,12 +239,10 @@ impl SitePage {
     }
 }
 
-#[cfg(not(mobile))]
 fn is_allowed_navigation(destination: &Url) -> bool {
     destination.scheme() == "https" && destination.host_str() == Some("moviex.elementalhost.eu")
 }
 
-#[cfg(not(mobile))]
 fn open_site_window(app: &tauri::AppHandle, page: SitePage) -> Result<(), String> {
     let label = page.window_label();
     if let Some(window) = app.get_webview_window(label) {
@@ -207,13 +253,16 @@ fn open_site_window(app: &tauri::AppHandle, page: SitePage) -> Result<(), String
         .map_err(|error| format!("Érvénytelen MovieX URL: {error}"))?;
     let (width, height) = page.size();
 
-    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title(page.title())
+        .on_navigation(is_allowed_navigation);
+    #[cfg(not(mobile))]
+    let builder = builder
         .inner_size(width, height)
         .min_inner_size(640.0, 480.0)
         .center()
-        .resizable(true)
-        .on_navigation(is_allowed_navigation)
+        .resizable(true);
+    builder
         .build()
         .map(|_| ())
         .map_err(|error| format!("A MovieX oldal nem nyitható meg: {error}"))
@@ -224,6 +273,7 @@ pub fn run() {
     #[cfg(not(mobile))]
     {
         tauri::Builder::default()
+            .plugin(tauri_plugin_opener::init())
             .setup(|app| {
                 if let Some(launcher) = app.get_webview_window("mobile-launcher") {
                     launcher.close()?;
@@ -248,8 +298,9 @@ pub fn run() {
                 let menu = Menu::with_items(app, &[&open_home, &open_tv, &check_update, &quit])?;
                 app.set_menu(menu)?;
                 open_site_window(app.handle(), SitePage::Home).map_err(std::io::Error::other)?;
-                tauri::async_runtime::spawn(async {
-                    if let Err(error) = check_and_download_update().await {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = check_and_download_update(&app_handle).await {
                         eprintln!("MovieX update check failed: {error}");
                     }
                 });
@@ -260,8 +311,9 @@ pub fn run() {
                     "open-home" => open_site_window(app, SitePage::Home),
                     "open-tv" => open_site_window(app, SitePage::TvPairing),
                     "check-update" => {
-                        tauri::async_runtime::spawn(async {
-                            if let Err(error) = check_and_download_update().await {
+                        let app_handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(error) = check_and_download_update(&app_handle).await {
                                 eprintln!("MovieX update check failed: {error}");
                             }
                         });
@@ -283,13 +335,23 @@ pub fn run() {
 
     #[cfg(mobile)]
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = check_and_download_update(&app_handle).await {
+                    eprintln!("MovieX update check failed: {error}");
+                }
+            });
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("A MovieX Connect alkalmazás nem indítható el.");
 }
 
 #[cfg(all(test, not(mobile)))]
 mod tests {
-    use super::{is_allowed_navigation, SitePage, MOVIEX_ORIGIN};
+    use super::{is_allowed_navigation, is_newer, SitePage, MOVIEX_ORIGIN};
     use url::Url;
 
     #[test]
@@ -323,5 +385,13 @@ mod tests {
         ] {
             assert!(!is_allowed_navigation(&Url::parse(address).unwrap()));
         }
+    }
+
+    #[test]
+    fn update_versions_are_compared_semantically() {
+        assert!(is_newer("v1.0.4", "1.0.3"));
+        assert!(is_newer("1.2.0", "1.1.9"));
+        assert!(!is_newer("v1.0.3", "1.0.3"));
+        assert!(!is_newer("invalid", "1.0.3"));
     }
 }

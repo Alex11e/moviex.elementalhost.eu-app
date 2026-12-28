@@ -20,15 +20,26 @@ const settings = {
   searchAsYouType: true,
   reduceMotion: false,
   highContrast: false,
+  customCursor: true,
+  showInstallButton: true,
   theme: "#c5f36b",
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")
 };
+let installPrompt = null;
+const installButton = document.querySelector("#pwa-install");
+const tvPlatform = window.moviexTvPlatform?.detect(navigator) || {
+  isTv: false,
+  isGoogleTv: false,
+  isAndroidTv: false
+};
 const lowPowerConnection = navigator.connection;
-const lowPowerMode = settings.reduceMotion ||
+const lowPowerMode = tvPlatform.isTv || settings.reduceMotion ||
   (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) ||
   (lowPowerConnection && (lowPowerConnection.saveData ||
     ["slow-2g", "2g", "3g"].includes(lowPowerConnection.effectiveType)));
 if (lowPowerMode) document.documentElement.classList.add("low-power-mode");
+if (tvPlatform.isTv) document.documentElement.classList.add("tv-platform");
+if (tvPlatform.isGoogleTv) document.documentElement.classList.add("google-tv");
 if (!themes.includes(settings.theme)) settings.theme = "#c5f36b";
 let historyItems = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]")
   .filter((item) => item && typeof item.key === "string" && typeof item.title === "string")
@@ -154,6 +165,11 @@ function saveSettings() {
     settings.highContrast || settings.theme === "#ff8bc7" || settings.theme === "#b79aff" ? "#000000" : "#1b2010");
   document.documentElement.classList.toggle("reduce-motion", settings.reduceMotion);
   document.documentElement.classList.toggle("high-contrast", settings.highContrast);
+  document.documentElement.classList.toggle("custom-cursor-enabled", settings.customCursor);
+  document.body.classList.toggle("custom-cursor-enabled", settings.customCursor);
+  const cursor = document.querySelector("#tv-cursor");
+  if (cursor) cursor.hidden = !settings.customCursor;
+  syncInstallButton();
   document.querySelectorAll("[data-setting]").forEach((input) => {
     input.checked = Boolean(settings[input.dataset.setting]);
   });
@@ -302,6 +318,12 @@ function observeCatalogRows() {
 
 async function requestApi(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
+  if (method === "GET" && ["/public-config", "/public-maintenance"].includes(path) &&
+      typeof window.moviexRequestJson === "function") {
+    return window.moviexRequestJson(`${API_BASE}${path}`, {
+      cacheTtlMs: path === "/public-config" ? 5 * 60 * 1000 : 30 * 1000
+    });
+  }
   if (method === "GET") {
     requestApi.inflight ||= new Map();
     if (requestApi.inflight.has(path)) return requestApi.inflight.get(path);
@@ -700,7 +722,12 @@ async function resumeWatchProgress(key) {
   await openDetails(key);
   const source = document.querySelector("#title-video-links [data-video-source-type]");
   if (source) {
-    await playVideoSource(source.dataset.videoSourceType, source.dataset.videoSourceUrl, progress.positionSeconds);
+    await playVideoSource(
+      source.dataset.videoSourceType,
+      source.dataset.videoSourceUrl,
+      progress.positionSeconds,
+      source.dataset.videoSourceAdblock
+    );
     return;
   }
   const trailer = document.querySelector("#trailer-play");
@@ -985,7 +1012,12 @@ async function handleTvDeviceCommand(command) {
         if (film.mediaType === "movie") {
           const source = document.querySelector("#title-video-links [data-video-source-type]");
           if (source) {
-            await playVideoSource(source.dataset.videoSourceType, source.dataset.videoSourceUrl, command.positionSeconds);
+            await playVideoSource(
+              source.dataset.videoSourceType,
+              source.dataset.videoSourceUrl,
+              command.positionSeconds,
+              source.dataset.videoSourceAdblock
+            );
           }
         }
       }
@@ -1043,21 +1075,21 @@ async function handleTvDeviceCommand(command) {
 }
 
 function isTvBrowser() {
-  return /(smart[- ]?tv|smarttv|tizen|web0s|webos|hbbtv|netcast|bravia|googletv|android[^)]*tv|aft[a-z0-9]+|fire tv|roku|appletv)/i.test(navigator.userAgent);
+  return tvPlatform.isTv;
 }
 
 let tvCursorTarget = null;
 
-function setupTvCursor() {
-  if (!isTvBrowser()) return;
+function setupCustomCursor() {
   const cursor = document.querySelector("#tv-cursor");
   if (!cursor) return;
-  document.body.classList.add("tv-cursor-enabled");
-  cursor.hidden = false;
+  cursor.hidden = !settings.customCursor;
   let x = Math.round(innerWidth / 2);
   let y = Math.round(innerHeight / 2);
+  let cursorFrame = null;
 
   const updateCursor = () => {
+    cursorFrame = null;
     cursor.style.left = `${x}px`;
     cursor.style.top = `${y}px`;
     tvCursorTarget?.classList.remove("tv-cursor-target");
@@ -1068,18 +1100,23 @@ function setupTvCursor() {
     if (tvCursorTarget) tvCursorTarget.classList.add("tv-cursor-target");
     cursor.classList.toggle("is-active", Boolean(tvCursorTarget));
   };
+  const queueCursorUpdate = () => {
+    if (cursorFrame) return;
+    cursorFrame = requestAnimationFrame(updateCursor);
+  };
 
   const move = (dx, dy) => {
     x = Math.max(10, Math.min(innerWidth - 10, x + dx));
     y = Math.max(10, Math.min(innerHeight - 10, y + dy));
-    if (x >= innerWidth - 35) scrollBy({ left: 35, behavior: "smooth" });
-    if (x <= 35) scrollBy({ left: -35, behavior: "smooth" });
-    if (y >= innerHeight - 35) scrollBy({ top: 35, behavior: "smooth" });
-    if (y <= 35) scrollBy({ top: -35, behavior: "smooth" });
-    updateCursor();
+    const scrollBehavior = tvPlatform.isGoogleTv ? "auto" : "smooth";
+    if (x >= innerWidth - 35) scrollBy({ left: 35, behavior: scrollBehavior });
+    if (x <= 35) scrollBy({ left: -35, behavior: scrollBehavior });
+    if (y >= innerHeight - 35) scrollBy({ top: 35, behavior: scrollBehavior });
+    if (y <= 35) scrollBy({ top: -35, behavior: scrollBehavior });
+    queueCursorUpdate();
   };
 
-  window.addEventListener("keydown", (event) => {
+  if (isTvBrowser()) window.addEventListener("keydown", (event) => {
     const direction = {
       ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24]
     }[event.key];
@@ -1102,28 +1139,28 @@ function setupTvCursor() {
       event.preventDefault();
       event.stopPropagation();
       cursor.classList.add("is-pressing");
-      setTimeout(() => cursor.classList.remove("is-pressing"), 140);
+      setTimeout(() => cursor.classList.remove("is-pressing"), tvPlatform.isGoogleTv ? 90 : 140);
       tvCursorTarget.click();
     }
   }, true);
 
-  window.addEventListener("mousemove", (event) => {
+  window.addEventListener("pointermove", (event) => {
     x = event.clientX;
     y = event.clientY;
-    updateCursor();
+    queueCursorUpdate();
   }, { passive: true });
-  window.addEventListener("mousedown", () => cursor.classList.add("is-pressing"));
-  window.addEventListener("mouseup", () => cursor.classList.remove("is-pressing"));
-  window.addEventListener("resize", updateCursor);
+  window.addEventListener("pointerdown", () => cursor.classList.add("is-pressing"));
+  window.addEventListener("pointerup", () => cursor.classList.remove("is-pressing"));
+  window.addEventListener("resize", queueCursorUpdate);
   let cursorScrollFrame = null;
   window.addEventListener("scroll", () => {
     if (cursorScrollFrame) return;
     cursorScrollFrame = requestAnimationFrame(() => {
       cursorScrollFrame = null;
-      updateCursor();
+      queueCursorUpdate();
     });
   }, { passive: true });
-  updateCursor();
+  queueCursorUpdate();
 }
 
 function openDevicePairDialog(mode) {
@@ -1800,6 +1837,8 @@ async function loadSourceDirectory(reset = true) {
         adblock.append(option);
       }
       adblock.value = source.adblock_mode || "auto";
+      enforceVoeAdblockOff(adblock, source.url);
+      url.addEventListener("input", () => enforceVoeAdblockOff(adblock, url.value));
       const save = document.createElement("button");
       save.type = "button";
       save.className = "button button-quiet";
@@ -2529,6 +2568,8 @@ function renderAdminVideoLinks(links) {
       adblock.append(option);
     }
     adblock.value = link.adblock_mode || "auto";
+    enforceVoeAdblockOff(adblock, link.url);
+    url.addEventListener("input", () => enforceVoeAdblockOff(adblock, url.value));
     const update = document.createElement("button");
     update.type = "button";
     update.className = "button button-quiet";
@@ -2728,21 +2769,16 @@ function inferVideoSourceLabel(value) {
 }
 
 function videoSourcePolicy(value) {
-  if (typeof value !== "string") return { adBlock: "none", label: "" };
-  let url;
-  try {
-    url = new URL(value.trim());
-  } catch {
-    return { adBlock: "none", label: inferVideoSourceLabel(value) };
-  }
-  const host = url.hostname.toLowerCase().replace(/^www\./, "");
-  const isVidea = host === "videa.hu" || host.endsWith(".videa.hu");
-  const isVoe = host === "voe.sx" || host.endsWith(".voe.sx");
-  return {
-    adBlock: isVidea ? "prefer" : "none",
-    label: inferVideoSourceLabel(value),
-    isVoe
-  };
+  return window.moviexVideoSourcePolicy.policyFor(value);
+}
+
+function enforceVoeAdblockOff(select, url) {
+  const isVoe = videoSourcePolicy(url).isVoe;
+  const autoOption = select.querySelector('option[value="auto"]');
+  const onOption = select.querySelector('option[value="on"]');
+  if (autoOption) autoOption.disabled = isVoe;
+  if (onOption) onOption.disabled = isVoe;
+  if (isVoe) select.value = "off";
 }
 
 function setCatalogEditorFields(film, creating = false) {
@@ -2907,6 +2943,7 @@ function renderTitleVideoLinks(links) {
     button.textContent = link.label;
     button.dataset.videoSourceType = link.player_type;
     button.dataset.videoSourceUrl = link.url;
+    button.dataset.videoSourceAdblock = link.adblock_mode || "auto";
     container.append(button);
   }
   section.hidden = links.length === 0;
@@ -3008,7 +3045,7 @@ async function removeWatchProgress(film) {
   }
 }
 
-async function playVideoSource(type, sourceUrl, resumeSeconds = 0) {
+async function playVideoSource(type, sourceUrl, resumeSeconds = 0, adblockMode = "auto") {
   const status = document.querySelector("#trailer-status");
   const statusText = status.querySelector(".trailer-status-text");
   const frame = document.querySelector("#trailer-frame");
@@ -3067,8 +3104,17 @@ async function playVideoSource(type, sourceUrl, resumeSeconds = 0) {
     iframe.allowFullscreen = true;
     iframe.referrerPolicy = "no-referrer";
     iframe.loading = "lazy";
+    const { effectiveAdblock, policy } = window.moviexVideoSourcePolicy.applyIframePolicy(
+      iframe,
+      url.href,
+      adblockMode
+    );
+    if (effectiveAdblock) {
+      statusText.textContent = `${policy.label || "Forrás"}: adblock és felugró korlátozás bekapcsolva.`;
+    }
     iframe.addEventListener("load", () => {
       status.classList.remove("is-loading");
+      if (effectiveAdblock) return;
       statusText.textContent = "A külső oldal betöltődött. Ha nem látszik a lejátszó, a webhely letilthatja a beágyazást.";
     }, { once: true });
     frame.append(iframe);
@@ -3253,12 +3299,13 @@ async function playWatchSource(index) {
   iframe.loading = "eager";
   const policy = videoSourcePolicy(url.href);
   const adblockMode = link.adblock_mode || "auto";
-  const effectiveAdblock = adblockMode === "on" || (adblockMode === "auto" && policy.adBlock === "prefer");
+  const { effectiveAdblock } = window.moviexVideoSourcePolicy.applyIframePolicy(
+    iframe,
+    url.href,
+    adblockMode
+  );
   if (effectiveAdblock) {
-    iframe.sandbox = "allow-scripts allow-same-origin allow-presentation allow-forms";
     status.textContent = `${policy.label || "Forrás"}: adblock és felugró korlátozás bekapcsolva.`;
-  } else if (policy.isVoe) {
-    iframe.sandbox = "allow-scripts allow-same-origin allow-presentation allow-forms allow-popups allow-popups-to-escape-sandbox";
   }
   iframe.addEventListener("load", () => {
     if (effectiveAdblock) return;
@@ -4010,7 +4057,14 @@ document.querySelector("#trailer-play").addEventListener("click", (event) => {
 });
 document.querySelector("#title-video-links").addEventListener("click", (event) => {
   const button = event.target.closest("[data-video-source-type]");
-  if (button) playVideoSource(button.dataset.videoSourceType, button.dataset.videoSourceUrl);
+  if (button) {
+    playVideoSource(
+      button.dataset.videoSourceType,
+      button.dataset.videoSourceUrl,
+      0,
+      button.dataset.videoSourceAdblock
+    );
+  }
 });
 document.querySelector("#profile-button").addEventListener("click", () => {
   const menu = document.querySelector("#profile-menu");
@@ -4839,9 +4893,14 @@ document.querySelector("#media-episode").addEventListener("change", loadAdminVid
 document.querySelector("#media-source-url").addEventListener("input", (event) => {
   const policy = videoSourcePolicy(event.currentTarget.value);
   const labelInput = document.querySelector("#media-source-label");
+  const modeSelect = document.querySelector("#media-adblock-mode");
+  const onOption = modeSelect.querySelector('option[value="on"]');
+  const autoOption = modeSelect.querySelector('option[value="auto"]');
+  onOption.disabled = policy.isVoe;
+  autoOption.disabled = policy.isVoe;
+  if (policy.isVoe) modeSelect.value = "off";
   if (labelInput.dataset.manual === "true") return;
   labelInput.value = policy.label;
-  const modeSelect = document.querySelector("#media-adblock-mode");
   if (modeSelect.dataset.manual !== "true") modeSelect.value = policy.adBlock === "prefer" ? "on" : "off";
   document.querySelector("#media-adblock-detected").textContent =
     policy.adBlock === "prefer" ? "Automata észlelés: Videa — adblock ajánlott." :
@@ -4852,6 +4911,10 @@ document.querySelector("#media-source-label").addEventListener("input", (event) 
   event.currentTarget.dataset.manual = event.currentTarget.value ? "true" : "false";
 });
 document.querySelector("#media-adblock-mode").addEventListener("change", (event) => {
+  const sourceUrl = document.querySelector("#media-source-url").value;
+  if (videoSourcePolicy(sourceUrl).isVoe && event.currentTarget.value !== "off") {
+    event.currentTarget.value = "off";
+  }
   event.currentTarget.dataset.manual = event.currentTarget.value === "auto" ? "false" : "true";
 });
 document.querySelector("#media-link-form").addEventListener("submit", async (event) => {
@@ -5016,7 +5079,7 @@ if (location.hash === "#list") view = "saved";
 else if (location.hash === "#movies") view = "movies";
 const tvConnectionRoute = location.pathname.replace(/\/+$/, "") === "/tv";
 if (tvConnectionRoute) document.body.classList.add("tv-connect-mode");
-setupTvCursor();
+setupCustomCursor();
 saveSettings();
 saveList();
 loadHome();
@@ -5076,14 +5139,16 @@ function openSharedTitleFromUrl() {
   void openDetails(`${mediaType}:${tmdbId}`);
 }
 
-let installPrompt = null;
-const installButton = document.querySelector("#pwa-install");
 const connectionStatus = document.querySelector("#connection-status");
+
+function syncInstallButton() {
+  if (installButton) installButton.hidden = !settings.showInstallButton || !installPrompt;
+}
 
 window.addEventListener("beforeinstallprompt", (event) => {
   event.preventDefault();
   installPrompt = event;
-  if (installButton) installButton.hidden = false;
+  syncInstallButton();
 });
 
 installButton?.addEventListener("click", async () => {
@@ -5091,12 +5156,12 @@ installButton?.addEventListener("click", async () => {
   installPrompt.prompt();
   await installPrompt.userChoice;
   installPrompt = null;
-  installButton.hidden = true;
+  syncInstallButton();
 });
 
 window.addEventListener("appinstalled", () => {
   installPrompt = null;
-  if (installButton) installButton.hidden = true;
+  syncInstallButton();
 });
 
 const scrollProgress = document.querySelector("#scroll-progress");

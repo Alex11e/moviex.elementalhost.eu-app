@@ -320,3 +320,48 @@ jobs:
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
           args: "--export-method release-testing"
+
+      - name: Create and upload iOS install manifest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import plistlib
+          import subprocess
+          from pathlib import Path
+          from urllib.parse import quote
+
+          tag = os.environ["RELEASE_TAG"]
+          release = json.loads(subprocess.check_output(
+              ["gh", "release", "view", tag, "--json", "assets"],
+              text=True,
+          ))
+          ipa = next(
+              (asset for asset in release["assets"] if asset["name"].lower().endswith(".ipa")),
+              None,
+          )
+          if not ipa:
+              raise SystemExit("No iOS IPA asset found in the GitHub release.")
+
+          ipa_url = (
+              "https://github.com/Alex11e/moviex.elementalhost.eu-app/releases/download/"
+              f"{quote(tag, safe='')}/{quote(ipa['name'], safe='')}"
+          )
+          manifest = {
+              "items": [{
+                  "assets": [{"kind": "software-package", "url": ipa_url}],
+                  "metadata": {
+                      "bundle-identifier": "eu.elementalhost.moviex.connect",
+                      "bundle-version": tag.removeprefix("v"),
+                      "kind": "software",
+                      "title": "MovieX Connect",
+                  },
+              }],
+          }
+          with Path("moviex-connect-ios.plist").open("wb") as output:
+              plistlib.dump(manifest, output, fmt=plistlib.FMT_XML, sort_keys=False)
+          PY
+          gh release upload "$RELEASE_TAG" moviex-connect-ios.plist --clobber
