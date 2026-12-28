@@ -97,6 +97,7 @@ jobs:
 
       - name: Check JavaScript and launcher tests
         run: |
+          npm ci
           npm run build
           npm test
 

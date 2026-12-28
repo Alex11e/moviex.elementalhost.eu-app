@@ -13,3 +13,14 @@ test("release batch calls npm commands without losing control", () => {
   assert.match(releaseBat, /call npm --prefix \.\. test/);
   assert.doesNotMatch(releaseBat, /^\s*npm --prefix \.\./m);
 });
+
+test("release workflow installs npm dependencies before tests", () => {
+  const workflow = fs.readFileSync(
+    path.join(__dirname, "..", ".github", "workflows", "release.yml"),
+    "utf8"
+  );
+  const installIndex = workflow.indexOf("npm ci");
+  const testIndex = workflow.indexOf("npm test");
+  assert.notEqual(installIndex, -1);
+  assert.ok(testIndex > installIndex);
+});
