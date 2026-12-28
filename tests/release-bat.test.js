@@ -24,3 +24,12 @@ test("release workflow installs npm dependencies before tests", () => {
   assert.notEqual(installIndex, -1);
   assert.ok(testIndex > installIndex);
 });
+
+test("release batch replaces existing local and remote tags", () => {
+  const releaseBat = fs.readFileSync(
+    path.join(__dirname, "..", "APP", "release.bat"),
+    "utf8"
+  );
+  assert.match(releaseBat, /git tag -d "%MOVIEX_TAG%"/);
+  assert.match(releaseBat, /git push --force origin ":refs\/tags\/%MOVIEX_TAG%"/);
+});

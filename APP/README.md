@@ -48,7 +48,7 @@ The workflow in `.github/workflows/release.yml` validates a release tag and publ
 APP\release.bat v1.2.3
 ```
 
-The script checks for Git, Rust/Cargo, Node.js, and Windows PowerShell; updates the Cargo manifest, lockfile, and Tauri config versions; runs the Rust and launcher tests; builds the Windows MSI/NSIS installers; commits all existing working-tree changes and version changes, then pushes the version tag. GitHub Actions builds and publishes the platform installers to the matching GitHub Release. Do not create the tag manually before running the script.
+The script checks for Git, Rust/Cargo, Node.js, and Windows PowerShell; updates the Cargo manifest, lockfile, and Tauri config versions; runs the Rust and launcher tests; builds the Windows MSI/NSIS installers; commits all existing working-tree changes and version changes, then replaces an existing local or remote tag with the new release tag and pushes it. GitHub Actions builds and publishes the platform installers to the matching GitHub Release. Do not create the tag manually before running the script.
 
 Android and Android TV builds are opt-in. Set the repository variable `MOVIEX_ANDROID_RELEASE` to `true`, and add the repository secrets `ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`; `ANDROID_STORE_PASSWORD` is optional and defaults to the key password. The workflow creates a signed APK, enables the Android TV launcher, and sets the Android version name from the tag. It does not create an AAB or submit to Google Play.
 

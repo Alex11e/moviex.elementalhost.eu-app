@@ -77,23 +77,20 @@ set "DIRTY_WORKTREE="
 git status --porcelain --untracked-files=all | findstr /r /c:"." >nul
 if not errorlevel 1 set "DIRTY_WORKTREE=1"
 
+set "LOCAL_TAG_EXISTS="
 git show-ref --verify --quiet "refs/tags/%MOVIEX_TAG%"
-if not errorlevel 1 (
-    popd
-    echo The local tag %MOVIEX_TAG% already exists.
-    exit /b 1
-)
+if not errorlevel 1 set "LOCAL_TAG_EXISTS=1"
 
+set "REMOTE_TAG_EXISTS="
+set "REMOTE_TAG="
 for /f "delims=" %%T in ('git ls-remote --tags origin "refs/tags/%MOVIEX_TAG%"') do set "REMOTE_TAG=1"
-if defined REMOTE_TAG (
-    popd
-    echo The remote tag %MOVIEX_TAG% already exists.
-    exit /b 1
-)
+if defined REMOTE_TAG set "REMOTE_TAG_EXISTS=1"
 
 echo.
 echo This will update the app version, run tests, build Windows installers,
 if defined DIRTY_WORKTREE echo commit all existing working-tree changes,
+if defined LOCAL_TAG_EXISTS echo replace the existing local tag %MOVIEX_TAG%,
+if defined REMOTE_TAG_EXISTS echo replace the existing remote tag %MOVIEX_TAG%,
 echo create tag %MOVIEX_TAG%, and push the branch and tag.
 choice /c YN /n /m "Continue? [Y/N] "
 if errorlevel 2 (
@@ -141,8 +138,14 @@ if errorlevel 1 (
 ) else (
     echo Version files already match %MOVIEX_TAG%; no release commit is needed.
 )
+if defined LOCAL_TAG_EXISTS git tag -d "%MOVIEX_TAG%"
+if errorlevel 1 goto :failed
 git tag -a "%MOVIEX_TAG%" -m "MovieX Connect %MOVIEX_TAG%"
 if errorlevel 1 goto :failed
+if defined REMOTE_TAG_EXISTS (
+    git push --force origin ":refs/tags/%MOVIEX_TAG%"
+    if errorlevel 1 goto :failed
+)
 git push --atomic origin "HEAD:refs/heads/%BRANCH%" "refs/tags/%MOVIEX_TAG%"
 if errorlevel 1 (
     echo Push failed. The local commit and tag were kept; inspect Git status before retrying.
