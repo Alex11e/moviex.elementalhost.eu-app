@@ -53,6 +53,7 @@ const SMTP_SECURE = /^(1|true|yes)$/i.test(process.env.SMTP_SECURE || "");
 const SMTP_USER = (process.env.SMTP_USER || "").trim();
 const SMTP_PASS = process.env.SMTP_PASS || "";
 const SMTP_FROM = (process.env.SMTP_FROM || SMTP_USER).trim();
+const SMTP_FROM_NAME = (process.env.SMTP_FROM_NAME || "MovieX").trim();
 const TURNSTILE_SITE_KEY = (process.env.TURNSTILE_SITE_KEY || "").trim();
 const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY || "";
 const TURNSTILE_REQUIRED = /^(1|true|yes)$/i.test(process.env.TURNSTILE_REQUIRED || "");
@@ -93,6 +94,8 @@ const STATIC_FILES = new Map([
   ["/js/tv-platform.js", "js/tv-platform.js"],
   ["/js/recap.js", "js/recap.js"],
   ["/js/catalog-filter.js", "js/catalog-filter.js"],
+  ["/js/search-history.js", "js/search-history.js"],
+  ["/js/list-backup.js", "js/list-backup.js"],
   ["/js/maintenance.js", "js/maintenance.js"],
   ["/js/site-announcements.js", "js/site-announcements.js"],
   ["/js/turnstile.js", "js/turnstile.js"],
@@ -164,6 +167,13 @@ const pairingClaimRateLimit = rateLimit({
   legacyHeaders: false,
   message: { code: "pairing_claim_rate_limited", message: "Túl sok párosítási próbálkozás. Próbáld újra később." }
 });
+const adminEmailRateLimit = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 60,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { code: "email_rate_limited", message: "Túl sok e-mail-művelet. Próbáld újra egy óra múlva." }
+});
 const PLAYBACK_LIMIT = 3;
 const PLAYBACK_LEASE_MS = 120 * 1000;
 const PASSKEY_CHALLENGE_TTL_MS = 5 * 60 * 1000;
@@ -213,7 +223,36 @@ function publicUser(user) {
     id: user.id,
     email: user.email,
     role: user.role,
+    displayName: typeof user.display_name === "string" ? user.display_name : "",
+    emailNotifications: Number(user.email_notifications ?? 1) !== 0,
     createdAt: user.created_at
+  };
+}
+
+function userDisplayName(user) {
+  const displayName = typeof user?.display_name === "string" ? user.display_name.trim() : "";
+  if (displayName) return displayName;
+  return String(user?.email || "MovieX felhasználó").split("@")[0] || "MovieX felhasználó";
+}
+
+function normalizeDisplayName(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().replace(/\s+/g, " ");
+  if (!normalized) return "";
+  if (normalized.length < 2 || normalized.length > 40 || /[\u0000-\u001f\u007f]/.test(normalized)) return null;
+  return normalized;
+}
+
+function publicReview(row, currentUserId = null) {
+  return {
+    author: userDisplayName({ email: row.email, display_name: row.display_name }),
+    rating: Number(row.rating),
+    comment: typeof row.comment === "string" ? row.comment : "",
+    title: row.title,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    isMine: currentUserId !== null && Number(row.user_id) === Number(currentUserId)
   };
 }
 
@@ -232,10 +271,284 @@ function safeLogErrorMessage(error) {
     TMDB_ACCESS_TOKEN,
     process.env.ADMIN_PASSWORD,
     process.env.ADMIN_PASSWORD_RESET_TOKEN,
-    process.env.MYSQL_PASSWORD
+    process.env.MYSQL_PASSWORD,
+    SMTP_PASS
   ].filter(Boolean);
   for (const secret of secrets) message = message.split(secret).join("[redacted]");
   return message.slice(0, 500);
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;"
+  })[character]);
+}
+
+function requestOrigin(request) {
+  return PUBLIC_BASE_URL || `${request.protocol}://${request.get("host")}`;
+}
+
+function smtpConfigured() {
+  return Boolean(smtpTransport);
+}
+
+function smtpSummary() {
+  return {
+    configured: smtpConfigured(),
+    host: smtpConfigured() ? SMTP_HOST : "",
+    port: smtpConfigured() ? SMTP_PORT : null,
+    secure: smtpConfigured() ? SMTP_SECURE : false,
+    from: smtpConfigured() ? SMTP_FROM : "",
+    fromName: SMTP_FROM_NAME
+  };
+}
+
+function formatSmtpFrom() {
+  const name = SMTP_FROM_NAME.replace(/[\r\n"<>]/g, "").trim();
+  return name ? `${name} <${SMTP_FROM}>` : SMTP_FROM;
+}
+
+function emailLayout({ title, intro, contentHtml = "", actionUrl = "", actionLabel = "", footer = "" }) {
+  const actionMarkup = actionUrl && actionLabel
+    ? `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:26px 0 6px;"><tr><td style="border-radius:10px;background:#c5f36b;"><a href="${escapeHtml(actionUrl)}" style="display:inline-block;padding:13px 22px;color:#1b2010;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;text-decoration:none;">${escapeHtml(actionLabel)}</a></td></tr></table>`
+    : "";
+  const footerHtml = footer
+    ? `<p style="margin:14px 0 0;color:#8f93a3;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.6;">${escapeHtml(footer)}</p>`
+    : "";
+  return `<!doctype html>
+<html lang="hu">
+  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title></head>
+  <body style="margin:0;padding:0;background:#101116;">
+    <div style="padding:32px 14px;background:#101116;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;border:1px solid #2b2d3a;border-radius:16px;background:#181a22;border-collapse:separate;overflow:hidden;">
+        <tr><td style="padding:22px 28px;background:#1d2029;border-bottom:1px solid #2b2d3a;">
+          <span style="display:inline-block;width:30px;height:30px;line-height:30px;text-align:center;border-radius:9px;background:#c5f36b;color:#1b2010;font-family:Arial,Helvetica,sans-serif;font-weight:800;font-size:18px;vertical-align:middle;">M</span>
+          <span style="margin-left:10px;color:#f7f7fa;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:800;letter-spacing:2px;vertical-align:middle;">MOVIEX</span>
+        </td></tr>
+        <tr><td style="padding:28px;">
+          <h1 style="margin:0 0 14px;color:#f7f7fa;font-family:Arial,Helvetica,sans-serif;font-size:23px;line-height:1.25;">${escapeHtml(title)}</h1>
+          ${intro ? `<p style="margin:0 0 14px;color:#c9ccd7;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.7;">${escapeHtml(intro)}</p>` : ""}
+          <div style="color:#c9ccd7;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.7;">${contentHtml}</div>
+          ${actionMarkup}
+          ${footerHtml}
+        </td></tr>
+        <tr><td style="padding:16px 28px;border-top:1px solid #2b2d3a;color:#7f8394;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:1.6;">
+          Ezt az üzenetet a MovieX küldte. Ha nem neked szól, kérjük hagyd figyelmen kívül.
+        </td></tr>
+      </table>
+    </div>
+  </body>
+</html>`;
+}
+
+function buildPasswordResetEmail(resetUrl) {
+  return {
+    subject: "MovieX – jelszó-visszaállítás",
+    text: [
+      "Szia!",
+      "",
+      "Jelszó-visszaállítást kértél a MovieX-fiókodhoz. Az alábbi link 1 óráig érvényes:",
+      resetUrl,
+      "",
+      "Ha nem te kérted, hagyd figyelmen kívül ezt az üzenetet; a jelszavad nem változik."
+    ].join("\n"),
+    html: emailLayout({
+      title: "Jelszó visszaállítása",
+      intro: "Jelszó-visszaállítást kértél a MovieX-fiókodhoz. Az alábbi link 1 óráig érvényes, és csak egyszer használható fel.",
+      actionUrl: resetUrl,
+      actionLabel: "Új jelszó beállítása",
+      contentHtml: `<p style="margin:0;color:#8f93a3;font-size:12px;line-height:1.6;">Ha a gomb nem működik, másold be ezt a címet a böngésződbe:<br><span style="color:#c5f36b;word-break:break-all;">${escapeHtml(resetUrl)}</span></p>`,
+      footer: "Ha nem te kérted a visszaállítást, hagyd figyelmen kívül ezt az e-mailt."
+    })
+  };
+}
+
+function buildWelcomeEmail({ displayName, origin }) {
+  const name = displayName || "néző";
+  return {
+    subject: "Üdvözlünk a MovieX-en!",
+    text: [
+      `Szia ${name}!`,
+      "",
+      "Köszönjük, hogy csatlakoztál a MovieX-hez. Mostantól mentheted a filmjeidet és sorozataidat, folytathatod a lejátszást, értékelheted a címeket, és megoszthatod a saját listádat.",
+      "",
+      `Nyisd meg a MovieX-et: ${origin}/`
+    ].join("\n"),
+    html: emailLayout({
+      title: `Üdvözlünk, ${name}!`,
+      intro: "Köszönjük, hogy csatlakoztál a MovieX-hez. Egy helyen gyűjtheted kedvenc filmjeidet és sorozataidat.",
+      contentHtml: [
+        `<p style="margin:0 0 10px;">A fiókodban már elérhető:</p>`,
+        `<ul style="margin:0 0 8px;padding-left:20px;color:#c9ccd7;">`,
+        `<li style="margin:0 0 6px;">mentett filmek és sorozatok, folytatási pozíciókkal,</li>`,
+        `<li style="margin:0 0 6px;">saját értékelések és közösségi ajánlások,</li>`,
+        `<li style="margin:0;">megosztható nyilvános lista és TV-párosítás.</li>`,
+        `</ul>`
+      ].join(""),
+      actionUrl: `${origin}/`,
+      actionLabel: "MovieX megnyitása",
+      footer: "Ha nem te hoztad létre ezt a fiókot, hagyd figyelmen kívül ezt az e-mailt."
+    })
+  };
+}
+
+function buildPasswordChangedEmail({ origin, viaReset = false }) {
+  return {
+    subject: "MovieX – biztonsági értesítés: jelszó módosítva",
+    text: [
+      "Szia!",
+      "",
+      viaReset
+        ? "A MovieX-fiókod jelszava sikeresen vissza lett állítva, és a korábbi munkamenetek lezárultak."
+        : "A MovieX-fiókod jelszava sikeresen megváltozott, és a többi munkamenet lezárult.",
+      "",
+      "Ha nem te módosítottad, azonnal állítsd vissza a jelszavadat az „Elfelejtett jelszó” lehetőséggel, és jelentkezz be újra.",
+      "",
+      `MovieX: ${origin}/`
+    ].join("\n"),
+    html: emailLayout({
+      title: "A jelszavad megváltozott",
+      intro: viaReset
+        ? "A MovieX-fiókod jelszava sikeresen vissza lett állítva, és a korábbi munkamenetek lezárultak."
+        : "A MovieX-fiókod jelszava sikeresen megváltozott, és a többi munkamenet lezárult.",
+      contentHtml: `<p style="margin:0;">Ha nem te módosítottad, azonnal állítsd vissza a jelszavadat az „Elfelejtett jelszó” lehetőséggel, majd jelentkezz be újra.</p>`,
+      actionUrl: `${origin}/`,
+      actionLabel: "MovieX megnyitása",
+      footer: "Ez egy automatikus biztonsági értesítés."
+    })
+  };
+}
+
+function buildAdminTestEmail({ origin, actorName }) {
+  return {
+    subject: "MovieX – SMTP teszt e-mail",
+    text: [
+      `Szia ${actorName}!`,
+      "",
+      "Ez egy teszt e-mail az admin panel E-mail központjából. Ha ezt látod, az SMTP-kapcsolat működik.",
+      "",
+      `MovieX: ${origin}/`
+    ].join("\n"),
+    html: emailLayout({
+      title: "Az SMTP-kapcsolat működik",
+      intro: `Szia ${actorName}! Ez egy teszt e-mail az admin panel E-mail központjából.`,
+      contentHtml: `<p style="margin:0;color:#c9ccd7;">Ha ezt az üzenetet megkaptad, a MovieX sikeresen tud e-maileket küldeni a beállított SMTP-szerveren keresztül.</p>`,
+      actionUrl: `${origin}/`,
+      actionLabel: "MovieX megnyitása",
+      footer: `Küldte: ${actorName} · MovieX admin`
+    })
+  };
+}
+
+function buildBroadcastEmail({ subject, message, recipientName, origin }) {
+  const paragraphs = String(message)
+    .split(/\r?\n\s*\r?\n/)
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean)
+    .map((paragraph) => `<p style="margin:0 0 12px;">${escapeHtml(paragraph).replace(/\r?\n/g, "<br>")}</p>`)
+    .join("");
+  const plainParagraphs = String(message).trim();
+  return {
+    subject,
+    text: [
+      `Szia ${recipientName}!`,
+      "",
+      plainParagraphs,
+      "",
+      "──",
+      `MovieX: ${origin}/`,
+      "Ha nem szeretnél több ilyen levelet kapni, a fiókod Beállítások → Fiók menüjében kikapcsolhatod az e-mail értesítéseket."
+    ].join("\n"),
+    html: emailLayout({
+      title: subject,
+      intro: `Szia ${recipientName}!`,
+      contentHtml: paragraphs,
+      actionUrl: `${origin}/`,
+      actionLabel: "MovieX megnyitása",
+      footer: "Ha nem szeretnél több ilyen levelet kapni, a fiókod Beállítások → Fiók menüjében kikapcsolhatod az e-mail értesítéseket."
+    })
+  };
+}
+
+async function recordEmailLog({ userId = null, recipient, subject, kind, status, error = "" }) {
+  try {
+    await db.run(`
+      INSERT INTO email_log (user_id, recipient, subject, kind, status, error, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `, [
+      userId,
+      String(recipient || "").slice(0, 254),
+      String(subject || "").slice(0, 200),
+      String(kind || "other").slice(0, 40),
+      status,
+      String(error || "").slice(0, 500),
+      new Date().toISOString()
+    ]);
+  } catch (logError) {
+    logServerEvent("warn", "email_log_write_failed", { error: safeLogErrorMessage(logError) });
+  }
+}
+
+async function sendMoviexEmail({ to, subject, text, html, kind = "other", userId = null }) {
+  if (!smtpTransport) {
+    await recordEmailLog({ userId, recipient: to, subject, kind, status: "skipped", error: "SMTP nincs beállítva" });
+    logServerEvent("warn", "email_skipped", { kind, userId, reason: "SMTP not configured" });
+    return { sent: false, skipped: true, reason: "smtp_not_configured" };
+  }
+  try {
+    const info = await smtpTransport.sendMail({
+      from: formatSmtpFrom(),
+      to,
+      subject,
+      text,
+      html
+    });
+    await recordEmailLog({ userId, recipient: to, subject, kind, status: "sent" });
+    logServerEvent("info", "email_sent", { kind, userId, messageId: info.messageId || "" });
+    return { sent: true, messageId: info.messageId || "" };
+  } catch (error) {
+    const message = safeLogErrorMessage(error);
+    await recordEmailLog({ userId, recipient: to, subject, kind, status: "failed", error: message });
+    logServerEvent("warn", "email_failed", { kind, userId, error: message });
+    return { sent: false, failed: true, error: message };
+  }
+}
+
+async function issuePasswordReset(user, request) {
+  await db.run("DELETE FROM password_resets WHERE user_id = ?", [user.id]);
+  const rawToken = crypto.randomBytes(32).toString("hex");
+  const tokenHash = hashSessionToken(rawToken);
+  const expiresAt = Date.now() + 60 * 60 * 1000;
+  await db.run(
+    "INSERT INTO password_resets (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+    [tokenHash, user.id, expiresAt, new Date().toISOString()]
+  );
+  const resetUrl = new URL("/", requestOrigin(request));
+  resetUrl.searchParams.set("passwordReset", rawToken);
+  return { tokenHash, resetUrl: resetUrl.href };
+}
+
+async function recordAdminAudit(actor, action, target = "", details = "") {
+  if (!actor) return;
+  try {
+    await db.run(`
+      INSERT INTO admin_audit_log (actor_id, actor_email, action, target, details, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `, [
+      actor.id || null,
+      String(actor.email || "").slice(0, 254),
+      String(action || "admin.action").slice(0, 60),
+      String(target || "").slice(0, 254),
+      String(details || "").slice(0, 500),
+      new Date().toISOString()
+    ]);
+  } catch (error) {
+    logServerEvent("warn", "admin_audit_write_failed", { error: safeLogErrorMessage(error) });
+  }
 }
 
 function normalizeTitle(item, fallbackType) {
@@ -580,7 +893,7 @@ app.use(async (request, response, next) => {
   const tokenHash = hashSessionToken(token);
   try {
     const session = await db.get(`
-    SELECT users.id, users.email, users.role, users.created_at, sessions.expires_at
+    SELECT users.id, users.email, users.role, users.display_name, users.email_notifications, users.created_at, sessions.expires_at
     FROM sessions
     JOIN users ON users.id = sessions.user_id
     WHERE sessions.token_hash = ?
@@ -1631,6 +1944,93 @@ app.get("/api/auth/me", (request, response) => {
   response.json({ user: request.user || null });
 });
 
+app.patch("/api/auth/me", requireAuth, async (request, response) => {
+  const body = request.body || {};
+  let displayName = typeof request.user.displayName === "string" ? request.user.displayName : "";
+  let emailNotifications = request.user.emailNotifications !== false;
+  if (Object.prototype.hasOwnProperty.call(body, "displayName")) {
+    displayName = normalizeDisplayName(body.displayName);
+    if (displayName === null) {
+      return response.status(400).json({
+        code: "invalid_display_name",
+        message: "A megjelenített név 2–40 karakter legyen, vezérlőkarakterek nélkül."
+      });
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(body, "emailNotifications")) {
+    if (typeof body.emailNotifications !== "boolean") {
+      return response.status(400).json({
+        code: "invalid_email_notifications",
+        message: "Az e-mail értesítés beállítása igaz vagy hamis érték legyen."
+      });
+    }
+    emailNotifications = body.emailNotifications;
+  }
+  await db.run(
+    "UPDATE users SET display_name = ?, email_notifications = ? WHERE id = ?",
+    [displayName, emailNotifications ? 1 : 0, request.user.id]
+  );
+  const updatedUser = { ...request.user, displayName, emailNotifications };
+  request.user = updatedUser;
+  response.json({ user: updatedUser });
+});
+
+app.post("/api/auth/change-password", requireAuth, authRateLimit, async (request, response, next) => {
+  const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
+  const newPassword = typeof request.body?.newPassword === "string" ? request.body.newPassword : "";
+  if (!currentPassword) {
+    return response.status(400).json({ code: "invalid_current_password", message: "Add meg a jelenlegi jelszavadat." });
+  }
+  if (newPassword.length < 12 || newPassword.length > 128) {
+    return response.status(400).json({ code: "invalid_password", message: "Az új jelszó 12–128 karakter hosszú legyen." });
+  }
+  try {
+    const user = await db.get(
+      "SELECT email, display_name, password_salt, password_hash FROM users WHERE id = ?",
+      [request.user.id]
+    );
+    if (!user || !(await verifyPassword(currentPassword, user.password_salt, user.password_hash))) {
+      return response.status(401).json({ code: "invalid_current_password", message: "A jelenlegi jelszó nem megfelelő." });
+    }
+    if (await verifyPassword(newPassword, user.password_salt, user.password_hash)) {
+      return response.status(400).json({ code: "password_unchanged", message: "Az új jelszó ne egyezzen meg a jelenlegivel." });
+    }
+    const { salt, hash } = await passwordHash(newPassword);
+    await db.transaction(async (transaction) => {
+      await transaction.run(
+        "UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?",
+        [salt, hash, request.user.id]
+      );
+      await transaction.run(
+        "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?",
+        [request.user.id, request.sessionTokenHash]
+      );
+      await transaction.run("DELETE FROM password_resets WHERE user_id = ?", [request.user.id]);
+    });
+    const notice = buildPasswordChangedEmail({ origin: requestOrigin(request) });
+    void sendMoviexEmail({ to: user.email, ...notice, kind: "password_changed", userId: request.user.id });
+    response.json({ ok: true, message: "A jelszavad frissült, a többi munkamenet lezárult." });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/auth/sessions", requireAuth, async (request, response) => {
+  const row = await db.get(
+    "SELECT COUNT(*) AS count FROM sessions WHERE user_id = ? AND expires_at > ?",
+    [request.user.id, Date.now()]
+  );
+  response.json({ activeSessions: Number(row?.count || 0) });
+});
+
+app.delete("/api/auth/sessions", requireAuth, async (request, response) => {
+  const result = await db.run(
+    "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?",
+    [request.user.id, request.sessionTokenHash]
+  );
+  response.json({ ok: true, revoked: Number(result.changes) || 0 });
+});
+
 app.get("/api/public-config", (request, response) => {
   response.json({
     publicBaseUrl: PUBLIC_BASE_URL,
@@ -1654,18 +2054,22 @@ app.get("/api/health", (request, response) => {
 
 app.get("/api/admin/overview", requireAdmin, async (request, response, next) => {
   try {
-    const [catalog, links, requests, pendingRequests] = await Promise.all([
+    const [catalog, links, requests, pendingRequests, reviews, sharedLists] = await Promise.all([
       db.get("SELECT COUNT(*) AS count FROM catalog_titles"),
       db.get("SELECT COUNT(*) AS count FROM media_links"),
       db.get("SELECT COUNT(*) AS count FROM media_requests"),
-      db.get("SELECT COUNT(*) AS count FROM media_requests WHERE status = 'pending'")
+      db.get("SELECT COUNT(*) AS count FROM media_requests WHERE status = 'pending'"),
+      db.get("SELECT COUNT(*) AS count FROM reviews"),
+      db.get("SELECT COUNT(*) AS count FROM shared_lists")
     ]);
     response.set("Cache-Control", "no-store");
     response.json({
       catalogTitles: Number(catalog.count || 0),
       mediaLinks: Number(links.count || 0),
       requests: Number(requests.count || 0),
-      pendingRequests: Number(pendingRequests.count || 0)
+      pendingRequests: Number(pendingRequests.count || 0),
+      reviews: Number(reviews.count || 0),
+      sharedLists: Number(sharedLists.count || 0)
     });
   } catch (error) {
     next(error);
@@ -1766,7 +2170,7 @@ app.get("/api/devices/pairing/status/:pollToken", pairingPollRateLimit, async (r
   }
   if (!pairing.claimed_by) return response.json({ status: "pending" });
 
-  const user = await db.get("SELECT id, email, role, created_at FROM users WHERE id = ?", [pairing.claimed_by]);
+  const user = await db.get("SELECT id, email, role, display_name, created_at FROM users WHERE id = ?", [pairing.claimed_by]);
   if (!user) {
     await db.run("DELETE FROM device_pairings WHERE poll_token_hash = ?", [pollTokenHash]);
     return response.status(410).json({ code: "pairing_expired", message: "A fiók már nem érhető el. Kérj új kódot a TV-n." });
@@ -2043,6 +2447,68 @@ app.post("/api/watch-progress", requireAuth, async (request, response) => {
   response.json({ ok: true, updatedAt });
 });
 
+app.delete("/api/watch-progress", requireAuth, async (request, response) => {
+  const result = await db.run("DELETE FROM watch_progress WHERE user_id = ?", [request.user.id]);
+  response.json({ ok: true, removed: Number(result.changes) || 0 });
+});
+
+app.delete("/api/watch-progress/:mediaType/:tmdbId", requireAuth, async (request, response) => {
+  const tmdbId = Number(request.params.tmdbId);
+  if (!["movie", "tv"].includes(request.params.mediaType) ||
+      !Number.isSafeInteger(tmdbId) || tmdbId < 1) {
+    return response.status(400).json({
+      code: "invalid_watch_progress",
+      message: "Érvénytelen megtekintési állapot."
+    });
+  }
+  await db.run(
+    "DELETE FROM watch_progress WHERE user_id = ? AND media_type = ? AND tmdb_id = ?",
+    [request.user.id, request.params.mediaType, tmdbId]
+  );
+  response.json({ ok: true });
+});
+
+app.put("/api/watched-episodes/season", requireAuth, async (request, response) => {
+  const body = request.body || {};
+  const tmdbId = Number(body.tmdbId);
+  const seasonNumber = Number(body.seasonNumber);
+  const watched = body.watched;
+  const episodes = [...new Set((Array.isArray(body.episodes) ? body.episodes : []).map(Number))];
+  if (!Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
+      !Number.isSafeInteger(seasonNumber) || seasonNumber < 0 ||
+      typeof watched !== "boolean" ||
+      (watched && (!episodes.length || episodes.length > 500 ||
+        episodes.some((episodeNumber) => !Number.isSafeInteger(episodeNumber) || episodeNumber < 1)))) {
+    return response.status(400).json({
+      code: "invalid_watched_season",
+      message: "Érvénytelen évadjelölés."
+    });
+  }
+  if (watched) {
+    const watchedAt = new Date().toISOString();
+    const upsert = db.driver === "mysql"
+      ? `INSERT INTO watched_episodes (user_id, media_type, tmdb_id, season_number, episode_number, watched_at)
+         VALUES (?, 'tv', ?, ?, ?, ?) ON DUPLICATE KEY UPDATE watched_at = VALUES(watched_at)`
+      : `INSERT INTO watched_episodes (user_id, media_type, tmdb_id, season_number, episode_number, watched_at)
+         VALUES (?, 'tv', ?, ?, ?, ?)
+         ON CONFLICT(user_id, media_type, tmdb_id, season_number, episode_number)
+         DO UPDATE SET watched_at = excluded.watched_at`;
+    await db.transaction(async (transaction) => {
+      for (const episodeNumber of episodes) {
+        await transaction.run(upsert, [
+          request.user.id, tmdbId, seasonNumber, episodeNumber, watchedAt
+        ]);
+      }
+    });
+  } else {
+    await db.run(`
+      DELETE FROM watched_episodes
+      WHERE user_id = ? AND media_type = 'tv' AND tmdb_id = ? AND season_number = ?
+    `, [request.user.id, tmdbId, seasonNumber]);
+  }
+  response.json({ watched, seasonNumber, episodeNumbers: watched ? episodes : [] });
+});
+
 app.put("/api/watched-episodes", requireAuth, async (request, response) => {
   const body = request.body || {};
   const tmdbId = Number(body.tmdbId);
@@ -2165,8 +2631,16 @@ app.post("/api/auth/register", authRateLimit, async (request, response, next) =>
       INSERT INTO users (email, password_salt, password_hash, role, created_at)
       VALUES (?, ?, ?, 'user', ?)
     `, [email, salt, hash, new Date().toISOString()]);
-    const user = await db.get("SELECT id, email, role, created_at FROM users WHERE email = ?", [email]);
+    const user = await db.get(
+      "SELECT id, email, role, display_name, email_notifications, created_at FROM users WHERE email = ?",
+      [email]
+    );
     await createSession(user, response);
+    const welcome = buildWelcomeEmail({
+      displayName: userDisplayName(user),
+      origin: requestOrigin(request)
+    });
+    void sendMoviexEmail({ to: user.email, ...welcome, kind: "welcome", userId: user.id });
     response.status(201).json({ user: publicUser(user) });
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE" || error.code === "ER_DUP_ENTRY") {
@@ -2279,7 +2753,7 @@ app.post("/api/auth/passkey/login", authRateLimit, async (request, response, nex
       stored.credential_id
     ]);
     const user = await db.get(
-      "SELECT id, email, role, created_at FROM users WHERE id = ?",
+      "SELECT id, email, role, display_name, email_notifications, created_at FROM users WHERE id = ?",
       [stored.user_id]
     );
     if (!user) {
@@ -2393,29 +2867,18 @@ app.post("/api/auth/password-reset/request", authRateLimit, async (request, resp
   try {
     await verifyTurnstile(request.body?.turnstileToken, request);
     if (validEmail(email)) {
-      const user = await db.get("SELECT id, email FROM users WHERE email = ?", [email]);
+      const user = await db.get("SELECT id, email, display_name FROM users WHERE email = ?", [email]);
       if (user) {
-        await db.run("DELETE FROM password_resets WHERE user_id = ?", [user.id]);
-        const rawToken = crypto.randomBytes(32).toString("hex");
-        const tokenHash = hashSessionToken(rawToken);
-        const expiresAt = Date.now() + 60 * 60 * 1000;
-        await db.run(
-          "INSERT INTO password_resets (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
-          [tokenHash, user.id, expiresAt, new Date().toISOString()]
-        );
-
-        if (smtpTransport) {
-          const resetUrl = new URL("/", PUBLIC_BASE_URL || `${request.protocol}://${request.get("host")}`);
-          resetUrl.searchParams.set("passwordReset", rawToken);
-          await smtpTransport.sendMail({
-            from: SMTP_FROM,
-            to: user.email,
-            subject: "MovieX jelszó-visszaállítás",
-            text: `A jelszó-visszaállítási link 1 óráig érvényes:\n${resetUrl.href}\n\nHa nem te kérted, hagyd figyelmen kívül ezt az üzenetet.`,
-            html: `<p>A jelszó-visszaállítási link 1 óráig érvényes.</p><p><a href="${resetUrl.href}">Jelszó visszaállítása</a></p><p>Ha nem te kérted, hagyd figyelmen kívül ezt az üzenetet.</p>`
-          });
-        } else {
-          logServerEvent("warn", "password_reset_mail_not_sent", { reason: "SMTP not configured", userId: user.id });
+        const { tokenHash, resetUrl } = await issuePasswordReset(user, request);
+        const mail = buildPasswordResetEmail(resetUrl);
+        const result = await sendMoviexEmail({
+          to: user.email,
+          ...mail,
+          kind: "password_reset",
+          userId: user.id
+        });
+        if (!result.sent) {
+          await db.run("DELETE FROM password_resets WHERE token_hash = ?", [tokenHash]);
         }
       }
     }
@@ -2438,10 +2901,12 @@ app.post("/api/auth/password-reset/confirm", authRateLimit, async (request, resp
   try {
     await verifyTurnstile(request.body?.turnstileToken, request);
     const tokenHash = hashSessionToken(token);
-    const reset = await db.get(
-      "SELECT user_id, expires_at FROM password_resets WHERE token_hash = ?",
-      [tokenHash]
-    );
+    const reset = await db.get(`
+      SELECT password_resets.user_id, password_resets.expires_at, users.email, users.display_name
+      FROM password_resets
+      JOIN users ON users.id = password_resets.user_id
+      WHERE password_resets.token_hash = ?
+    `, [tokenHash]);
     if (!reset || Number(reset.expires_at) <= Date.now()) {
       if (reset) await db.run("DELETE FROM password_resets WHERE token_hash = ?", [tokenHash]);
       return response.status(410).json({ code: "reset_expired", message: "A visszaállító link lejárt vagy már felhasználták." });
@@ -2456,10 +2921,245 @@ app.post("/api/auth/password-reset/confirm", authRateLimit, async (request, resp
       await transaction.run("DELETE FROM password_resets WHERE user_id = ?", [reset.user_id]);
       await transaction.run("DELETE FROM sessions WHERE user_id = ?", [reset.user_id]);
     });
+    const notice = buildPasswordChangedEmail({ origin: requestOrigin(request), viaReset: true });
+    void sendMoviexEmail({ to: reset.email, ...notice, kind: "password_changed", userId: reset.user_id });
     response.json({ ok: true, message: "A jelszó sikeresen megváltozott. Most már be tudsz lépni az új jelszóval." });
   } catch (error) {
     next(error);
   }
+});
+
+app.get("/api/reviews/mine", requireAuth, async (request, response) => {
+  const rows = await db.all(`
+    SELECT media_type, tmdb_id, title, rating, comment, record_json, created_at, updated_at
+    FROM reviews
+    WHERE user_id = ?
+    ORDER BY updated_at DESC
+    LIMIT 100
+  `, [request.user.id]);
+  response.json({
+    reviews: rows.map((row) => ({
+      mediaType: row.media_type,
+      tmdbId: Number(row.tmdb_id),
+      title: row.title,
+      rating: Number(row.rating),
+      comment: row.comment,
+      record: JSON.parse(row.record_json),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    }))
+  });
+});
+
+app.get("/api/reviews/:mediaType/:tmdbId", async (request, response) => {
+  const { mediaType } = request.params;
+  const tmdbId = Number(request.params.tmdbId);
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1) {
+    return response.status(400).json({ code: "invalid_title", message: "Érvénytelen film- vagy sorozatazonosító." });
+  }
+  const [summary, rows] = await Promise.all([
+    db.get(
+      "SELECT COUNT(*) AS count, AVG(rating) AS average FROM reviews WHERE media_type = ? AND tmdb_id = ?",
+      [mediaType, tmdbId]
+    ),
+    db.all(`
+      SELECT reviews.user_id, reviews.rating, reviews.comment, reviews.title,
+        reviews.created_at, reviews.updated_at, users.email, users.display_name
+      FROM reviews
+      JOIN users ON users.id = reviews.user_id
+      WHERE reviews.media_type = ? AND reviews.tmdb_id = ?
+      ORDER BY reviews.updated_at DESC
+      LIMIT 50
+    `, [mediaType, tmdbId])
+  ]);
+  let ownReview = null;
+  if (request.user) {
+    const ownRow = await db.get(`
+      SELECT reviews.user_id, reviews.rating, reviews.comment, reviews.title,
+        reviews.created_at, reviews.updated_at, users.email, users.display_name
+      FROM reviews
+      JOIN users ON users.id = reviews.user_id
+      WHERE reviews.user_id = ? AND reviews.media_type = ? AND reviews.tmdb_id = ?
+    `, [request.user.id, mediaType, tmdbId]);
+    if (ownRow) ownReview = publicReview(ownRow, request.user.id);
+  }
+  const reviewCount = Number(summary?.count || 0);
+  response.json({
+    mediaType,
+    tmdbId,
+    reviewCount,
+    averageRating: reviewCount ? Math.round(Number(summary.average) * 10) / 10 : 0,
+    reviews: rows.map((row) => publicReview(row, request.user?.id)),
+    ownReview
+  });
+});
+
+app.put("/api/reviews/:mediaType/:tmdbId", requireAuth, async (request, response) => {
+  const { mediaType } = request.params;
+  const tmdbId = Number(request.params.tmdbId);
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1) {
+    return response.status(400).json({ code: "invalid_title", message: "Érvénytelen film- vagy sorozatazonosító." });
+  }
+  const rating = Number(request.body?.rating);
+  const rawTitle = typeof request.body?.title === "string" ? request.body.title.trim() : "";
+  const comment = typeof request.body?.comment === "string" ? request.body.comment.trim() : "";
+  if (!Number.isInteger(rating) || rating < 1 || rating > 10) {
+    return response.status(400).json({ code: "invalid_review_rating", message: "Válassz 1 és 10 közötti egész pontszámot." });
+  }
+  if (!rawTitle || rawTitle.length > 300 || /[\u0000-\u001f\u007f]/.test(rawTitle)) {
+    return response.status(400).json({ code: "invalid_title", message: "Érvénytelen film- vagy sorozatcím." });
+  }
+  if (comment.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(comment)) {
+    return response.status(400).json({
+      code: "invalid_review_comment",
+      message: "A hozzászólás legfeljebb 1000 karakter lehet, érvénytelen vezérlőkarakterek nélkül."
+    });
+  }
+  const rawRecord = request.body?.record && typeof request.body.record === "object" ? request.body.record : { title: rawTitle };
+  const normalizedRecord = normalizeCatalogRecord({ ...rawRecord, title: rawTitle }, mediaType, tmdbId);
+  const now = new Date().toISOString();
+  const upsert = db.driver === "mysql"
+    ? `INSERT INTO reviews (user_id, media_type, tmdb_id, title, rating, comment, record_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE title = VALUES(title), rating = VALUES(rating), comment = VALUES(comment),
+         record_json = VALUES(record_json), updated_at = VALUES(updated_at)`
+    : `INSERT INTO reviews (user_id, media_type, tmdb_id, title, rating, comment, record_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, media_type, tmdb_id) DO UPDATE SET title = excluded.title, rating = excluded.rating,
+         comment = excluded.comment, record_json = excluded.record_json, updated_at = excluded.updated_at`;
+  await db.run(upsert, [
+    request.user.id, mediaType, tmdbId, normalizedRecord.title, rating, comment,
+    JSON.stringify(normalizedRecord), now, now
+  ]);
+  response.json({
+    ok: true,
+    review: {
+      author: userDisplayName({ email: request.user.email, display_name: request.user.displayName }),
+      rating,
+      comment,
+      title: normalizedRecord.title,
+      updatedAt: now
+    }
+  });
+});
+
+app.delete("/api/reviews/:mediaType/:tmdbId", requireAuth, async (request, response) => {
+  const { mediaType } = request.params;
+  const tmdbId = Number(request.params.tmdbId);
+  if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1) {
+    return response.status(400).json({ code: "invalid_title", message: "Érvénytelen film- vagy sorozatazonosító." });
+  }
+  const result = await db.run(
+    "DELETE FROM reviews WHERE user_id = ? AND media_type = ? AND tmdb_id = ?",
+    [request.user.id, mediaType, tmdbId]
+  );
+  response.json({ ok: true, removed: Number(result.changes) || 0 });
+});
+
+app.get("/api/community/top", async (request, response) => {
+  const rows = await db.all(`
+    SELECT media_type, tmdb_id, MAX(title) AS title, MAX(record_json) AS record_json,
+      AVG(rating) AS average_rating, COUNT(*) AS review_count, MAX(updated_at) AS latest_review
+    FROM reviews
+    GROUP BY media_type, tmdb_id
+    ORDER BY review_count DESC, average_rating DESC, latest_review DESC
+    LIMIT 12
+  `);
+  response.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+  response.json({
+    titles: rows.map((row) => {
+      const mediaType = row.media_type;
+      const tmdbId = Number(row.tmdb_id);
+      let record;
+      try {
+        record = JSON.parse(row.record_json);
+      } catch {
+        record = null;
+      }
+      if (!record || typeof record !== "object") {
+        record = normalizeCatalogRecord({ title: row.title || "Cím" }, mediaType, tmdbId);
+      }
+      return {
+        ...record,
+        key: `${mediaType}:${tmdbId}`,
+        mediaType,
+        tmdbId,
+        type: mediaType === "movie" ? "Film" : "Sorozat",
+        title: typeof record.title === "string" && record.title.trim() ? record.title : (row.title || "Cím"),
+        genres: Array.isArray(record.genres) ? record.genres : [],
+        rating: typeof record.rating === "string" ? record.rating : "—",
+        communityRating: Math.round(Number(row.average_rating) * 10) / 10,
+        communityReviewCount: Number(row.review_count)
+      };
+    })
+  });
+});
+
+app.get("/api/shared-list", requireAuth, async (request, response) => {
+  const row = await db.get(
+    "SELECT token, created_at FROM shared_lists WHERE user_id = ?",
+    [request.user.id]
+  );
+  response.json({ token: row?.token || null, createdAt: row?.created_at || null });
+});
+
+app.post("/api/shared-list", requireAuth, async (request, response) => {
+  const token = crypto.randomBytes(16).toString("hex");
+  const createdAt = new Date().toISOString();
+  const upsert = db.driver === "mysql"
+    ? `INSERT INTO shared_lists (user_id, token, created_at) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE token = VALUES(token), created_at = VALUES(created_at)`
+    : `INSERT INTO shared_lists (user_id, token, created_at) VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET token = excluded.token, created_at = excluded.created_at`;
+  await db.run(upsert, [request.user.id, token, createdAt]);
+  response.json({ token, createdAt });
+});
+
+app.delete("/api/shared-list", requireAuth, async (request, response) => {
+  await db.run("DELETE FROM shared_lists WHERE user_id = ?", [request.user.id]);
+  response.json({ ok: true });
+});
+
+app.get("/api/shared-list/:token", async (request, response) => {
+  const token = typeof request.params.token === "string" ? request.params.token : "";
+  if (!/^[a-f0-9]{32}$/.test(token)) {
+    return response.status(404).json({
+      code: "shared_list_not_found",
+      message: "A megosztott lista nem található vagy már megszűnt."
+    });
+  }
+  const shared = await db.get(`
+    SELECT shared_lists.user_id, shared_lists.created_at AS shared_at, users.email, users.display_name
+    FROM shared_lists
+    JOIN users ON users.id = shared_lists.user_id
+    WHERE shared_lists.token = ?
+  `, [token]);
+  if (!shared) {
+    return response.status(404).json({
+      code: "shared_list_not_found",
+      message: "A megosztott lista nem található vagy már megszűnt."
+    });
+  }
+  const rows = await db.all(
+    "SELECT record_json FROM favorites WHERE user_id = ? ORDER BY saved_at DESC LIMIT 500",
+    [shared.user_id]
+  );
+  const items = [];
+  for (const row of rows) {
+    try {
+      const item = JSON.parse(row.record_json);
+      if (item && typeof item === "object" && typeof item.key === "string" && typeof item.title === "string") {
+        items.push(item);
+      }
+    } catch {
+      // Skip malformed legacy favorites instead of failing the whole shared list.
+    }
+  }
+  response.json({
+    owner: { displayName: userDisplayName(shared) },
+    sharedAt: shared.shared_at,
+    items
+  });
 });
 
 app.get("/api/favorites", requireAuth, async (request, response) => {
@@ -2634,12 +3334,372 @@ app.get("/api/admin/stats", requireAdmin, async (request, response) => {
       SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS newUsers
     FROM users
   `, [sevenDaysAgo]);
-  response.json(stats);
+  const [reviewStats, sessionStats, emailStats] = await Promise.all([
+    db.get("SELECT COUNT(*) AS totalReviews FROM reviews"),
+    db.get("SELECT COUNT(*) AS activeSessions FROM sessions WHERE expires_at > ?", [Date.now()]),
+    db.get(`
+      SELECT
+        COUNT(*) AS totalEmails,
+        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failedEmails
+      FROM email_log
+    `)
+  ]);
+  response.json({
+    ...stats,
+    totalUsers: Number(stats.totalUsers || 0),
+    totalAdmins: Number(stats.totalAdmins || 0),
+    newUsers: Number(stats.newUsers || 0),
+    totalReviews: Number(reviewStats?.totalReviews || 0),
+    activeSessions: Number(sessionStats?.activeSessions || 0),
+    totalEmails: Number(emailStats?.totalEmails || 0),
+    failedEmails: Number(emailStats?.failedEmails || 0)
+  });
 });
 
 app.get("/api/admin/users", requireAdmin, async (request, response) => {
-  const users = await db.all("SELECT id, email, role, created_at FROM users ORDER BY id DESC");
-  response.json({ users: users.map(publicUser) });
+  const users = await db.all(`
+    SELECT users.id, users.email, users.role, users.display_name, users.email_notifications, users.created_at,
+      (SELECT COUNT(*) FROM favorites WHERE favorites.user_id = users.id) AS favorites_count,
+      (SELECT COUNT(*) FROM watch_progress WHERE watch_progress.user_id = users.id) AS progress_count,
+      (SELECT COUNT(*) FROM reviews WHERE reviews.user_id = users.id) AS reviews_count,
+      (SELECT COUNT(*) FROM paired_devices WHERE paired_devices.user_id = users.id) AS devices_count,
+      (SELECT COUNT(*) FROM sessions WHERE sessions.user_id = users.id AND sessions.expires_at > ?) AS sessions_count
+    FROM users
+    ORDER BY users.id DESC
+  `, [Date.now()]);
+  response.json({
+    users: users.map((user) => ({
+      ...publicUser(user),
+      favoritesCount: Number(user.favorites_count || 0),
+      progressCount: Number(user.progress_count || 0),
+      reviewsCount: Number(user.reviews_count || 0),
+      devicesCount: Number(user.devices_count || 0),
+      activeSessions: Number(user.sessions_count || 0)
+    }))
+  });
+});
+
+app.get("/api/admin/reviews", requireAdmin, async (request, response) => {
+  const rows = await db.all(`
+    SELECT reviews.user_id, reviews.media_type, reviews.tmdb_id, reviews.title,
+      reviews.rating, reviews.comment, reviews.created_at, reviews.updated_at,
+      users.email, users.display_name
+    FROM reviews
+    JOIN users ON users.id = reviews.user_id
+    ORDER BY reviews.updated_at DESC
+    LIMIT 200
+  `);
+  response.json({
+    reviews: rows.map((row) => ({
+      userId: Number(row.user_id),
+      author: userDisplayName(row),
+      email: row.email,
+      mediaType: row.media_type,
+      tmdbId: Number(row.tmdb_id),
+      title: row.title,
+      rating: Number(row.rating),
+      comment: row.comment,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    }))
+  });
+});
+
+app.delete("/api/admin/reviews/:userId/:mediaType/:tmdbId", requireAdmin, async (request, response) => {
+  const userId = Number(request.params.userId);
+  const tmdbId = Number(request.params.tmdbId);
+  const mediaType = request.params.mediaType;
+  if (!Number.isSafeInteger(userId) || userId < 1 ||
+      !Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
+      !["movie", "tv"].includes(mediaType)) {
+    return response.status(400).json({ code: "invalid_review", message: "Érvénytelen értékelésazonosító." });
+  }
+  const review = await db.get(`
+    SELECT reviews.title, users.email
+    FROM reviews
+    JOIN users ON users.id = reviews.user_id
+    WHERE reviews.user_id = ? AND reviews.media_type = ? AND reviews.tmdb_id = ?
+  `, [userId, mediaType, tmdbId]);
+  if (!review) {
+    return response.status(404).json({ code: "review_not_found", message: "Az értékelés nem található." });
+  }
+  await db.run(
+    "DELETE FROM reviews WHERE user_id = ? AND media_type = ? AND tmdb_id = ?",
+    [userId, mediaType, tmdbId]
+  );
+  await recordAdminAudit(
+    request.user,
+    "review.delete",
+    `${mediaType}:${tmdbId}`,
+    `${review.email} · ${review.title}`
+  );
+  response.json({ ok: true });
+});
+
+app.post("/api/admin/users/:id/logout", requireAdmin, async (request, response) => {
+  const id = Number(request.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return response.status(400).json({ code: "invalid_user", message: "Érvénytelen felhasználó." });
+  }
+  const target = await db.get("SELECT id, email FROM users WHERE id = ?", [id]);
+  if (!target) {
+    return response.status(404).json({ code: "user_not_found", message: "A felhasználó nem található." });
+  }
+  const result = await db.run("DELETE FROM sessions WHERE user_id = ?", [id]);
+  const revoked = Number(result.changes) || 0;
+  await recordAdminAudit(request.user, "user.logout", target.email, `${revoked} munkamenet lezárva`);
+  response.json({ ok: true, revoked });
+});
+
+app.delete("/api/admin/users/:id", requireAdmin, async (request, response) => {
+  const id = Number(request.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return response.status(400).json({ code: "invalid_user", message: "Érvénytelen felhasználó." });
+  }
+  const result = await db.transaction(async (transaction) => {
+    const target = await transaction.get("SELECT id, email, role FROM users WHERE id = ?", [id]);
+    if (!target) return { error: "not_found" };
+    if (Number(target.id) === Number(request.user.id)) return { error: "self_delete" };
+    if (target.role === "admin") {
+      const { count } = await transaction.get("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'");
+      if (Number(count) < 2) return { error: "last_admin" };
+    }
+    await transaction.run("DELETE FROM users WHERE id = ?", [id]);
+    return { ok: true, target };
+  });
+  if (result.error === "not_found") {
+    return response.status(404).json({ code: "user_not_found", message: "A felhasználó nem található." });
+  }
+  if (result.error === "self_delete") {
+    return response.status(409).json({ code: "self_delete", message: "A saját adminfiókod itt nem törölheted." });
+  }
+  if (result.error === "last_admin") {
+    return response.status(409).json({ code: "last_admin", message: "Az utolsó adminfiók nem törölhető." });
+  }
+  await recordAdminAudit(
+    request.user,
+    "user.delete",
+    result.target.email,
+    `${result.target.role} fiók véglegesen törölve`
+  );
+  response.json({ ok: true });
+});
+
+app.post("/api/admin/users/:id/send-password-reset", requireAdmin, adminEmailRateLimit, async (request, response) => {
+  const id = Number(request.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return response.status(400).json({ code: "invalid_user", message: "Érvénytelen felhasználó." });
+  }
+  if (!smtpConfigured()) {
+    return response.status(503).json({
+      code: "smtp_not_configured",
+      message: "Az SMTP nincs beállítva. Add meg az SMTP_HOST, SMTP_USER és SMTP_PASS környezeti változókat."
+    });
+  }
+  const target = await db.get("SELECT id, email, display_name FROM users WHERE id = ?", [id]);
+  if (!target) {
+    return response.status(404).json({ code: "user_not_found", message: "A felhasználó nem található." });
+  }
+  const { tokenHash, resetUrl } = await issuePasswordReset(target, request);
+  const mail = buildPasswordResetEmail(resetUrl);
+  const result = await sendMoviexEmail({
+    to: target.email,
+    ...mail,
+    kind: "admin_password_reset",
+    userId: target.id
+  });
+  if (!result.sent) {
+    await db.run("DELETE FROM password_resets WHERE token_hash = ?", [tokenHash]);
+    return response.status(502).json({
+      code: "email_send_failed",
+      message: `A visszaállító e-mail nem ment el: ${result.error || "ismeretlen hiba"}`
+    });
+  }
+  await recordAdminAudit(request.user, "user.password_reset_email", target.email, "Jelszó-visszaállító e-mail elküldve");
+  response.json({ ok: true, message: `A visszaállító e-mail elküldve: ${target.email}` });
+});
+
+app.get("/api/admin/email", requireAdmin, async (request, response) => {
+  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const [statusRows, subscriberRow, logs] = await Promise.all([
+    db.all(`
+      SELECT status, COUNT(*) AS count
+      FROM email_log
+      WHERE created_at >= ?
+      GROUP BY status
+    `, [sevenDaysAgo]),
+    db.get(`
+      SELECT
+        SUM(CASE WHEN email_notifications = 1 THEN 1 ELSE 0 END) AS subscribers,
+        SUM(CASE WHEN email_notifications = 0 THEN 1 ELSE 0 END) AS unsubscribed
+      FROM users
+    `),
+    db.all(`
+      SELECT id, user_id, recipient, subject, kind, status, error, created_at
+      FROM email_log
+      ORDER BY id DESC
+      LIMIT 60
+    `)
+  ]);
+  const counts = { sent: 0, failed: 0, skipped: 0 };
+  for (const row of statusRows) {
+    if (Object.prototype.hasOwnProperty.call(counts, row.status)) counts[row.status] = Number(row.count || 0);
+  }
+  response.json({
+    smtp: smtpSummary(),
+    stats: {
+      ...counts,
+      subscribers: Number(subscriberRow?.subscribers || 0),
+      unsubscribed: Number(subscriberRow?.unsubscribed || 0)
+    },
+    log: logs.map((row) => ({
+      id: Number(row.id),
+      userId: row.user_id === null || row.user_id === undefined ? null : Number(row.user_id),
+      recipient: row.recipient,
+      subject: row.subject,
+      kind: row.kind,
+      status: row.status,
+      error: row.error,
+      createdAt: row.created_at
+    }))
+  });
+});
+
+app.post("/api/admin/email/test", requireAdmin, adminEmailRateLimit, async (request, response) => {
+  if (!smtpConfigured()) {
+    return response.status(503).json({
+      code: "smtp_not_configured",
+      message: "Az SMTP nincs beállítva. Add meg az SMTP_HOST, SMTP_USER és SMTP_PASS környezeti változókat."
+    });
+  }
+  const to = typeof request.body?.to === "string" && request.body.to.trim()
+    ? request.body.to.trim().toLowerCase()
+    : request.user.email;
+  if (!validEmail(to)) {
+    return response.status(400).json({ code: "invalid_email", message: "Adj meg egy érvényes e-mail-címet." });
+  }
+  const mail = buildAdminTestEmail({
+    origin: requestOrigin(request),
+    actorName: userDisplayName({ email: request.user.email, display_name: request.user.displayName })
+  });
+  const result = await sendMoviexEmail({ to, ...mail, kind: "admin_test", userId: request.user.id });
+  if (!result.sent) {
+    return response.status(502).json({
+      code: "email_send_failed",
+      message: `A teszt e-mail nem ment el: ${result.error || "ismeretlen hiba"}`
+    });
+  }
+  await recordAdminAudit(request.user, "email.test", to, "SMTP teszt e-mail elküldve");
+  response.json({ ok: true, to, messageId: result.messageId || "", message: `A teszt e-mail elküldve: ${to}` });
+});
+
+app.post("/api/admin/email/broadcast", requireAdmin, adminEmailRateLimit, async (request, response) => {
+  if (!smtpConfigured()) {
+    return response.status(503).json({
+      code: "smtp_not_configured",
+      message: "Az SMTP nincs beállítva. Add meg az SMTP_HOST, SMTP_USER és SMTP_PASS környezeti változókat."
+    });
+  }
+  const body = request.body || {};
+  const subject = typeof body.subject === "string" ? body.subject.trim().replace(/\s+/g, " ") : "";
+  const message = typeof body.message === "string" ? body.message.trim() : "";
+  const audience = ["all", "users", "admins"].includes(body.audience) ? body.audience : "all";
+  if (subject.length < 3 || subject.length > 120 || /[\u0000-\u001f\u007f]/.test(subject)) {
+    return response.status(400).json({
+      code: "invalid_subject",
+      message: "A tárgy 3–120 karakter legyen, vezérlőkarakterek nélkül."
+    });
+  }
+  if (message.length < 10 || message.length > 4000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(message)) {
+    return response.status(400).json({
+      code: "invalid_message",
+      message: "Az üzenet 10–4000 karakter legyen."
+    });
+  }
+  let audienceSql = "";
+  if (audience === "users") audienceSql = " AND role = 'user'";
+  if (audience === "admins") audienceSql = " AND role = 'admin'";
+  const [recipientRows, skippedRow] = await Promise.all([
+    db.all(`
+      SELECT id, email, display_name, email_notifications
+      FROM users
+      WHERE email_notifications = 1${audienceSql}
+      ORDER BY id
+      LIMIT 500
+    `),
+    db.get(`SELECT COUNT(*) AS count FROM users WHERE email_notifications = 0${audienceSql}`)
+  ]);
+  if (!recipientRows.length) {
+    return response.status(400).json({
+      code: "no_recipients",
+      message: "Nincs kiküldhető címzett ebben a célcsoportban (vagy mindenki kikapcsolta az e-mail értesítéseket)."
+    });
+  }
+  const origin = requestOrigin(request);
+  let sent = 0;
+  let failed = 0;
+  let firstError = "";
+  for (let index = 0; index < recipientRows.length; index += 5) {
+    const batch = recipientRows.slice(index, index + 5);
+    const results = await Promise.all(batch.map(async (recipient) => {
+      const mail = buildBroadcastEmail({
+        subject,
+        message,
+        recipientName: userDisplayName(recipient),
+        origin
+      });
+      return sendMoviexEmail({
+        to: recipient.email,
+        ...mail,
+        kind: "broadcast",
+        userId: Number(recipient.id)
+      });
+    }));
+    for (const result of results) {
+      if (result.sent) sent++;
+      else {
+        failed++;
+        if (!firstError && result.error) firstError = result.error;
+      }
+    }
+  }
+  await recordAdminAudit(
+    request.user,
+    "email.broadcast",
+    audience,
+    `${subject} · ${sent} elküldve, ${failed} sikertelen`
+  );
+  response.json({
+    ok: true,
+    audience,
+    total: recipientRows.length,
+    sent,
+    failed,
+    skippedUnsubscribed: Number(skippedRow?.count || 0),
+    firstError,
+    message: `${sent} e-mail elküldve${failed ? `, ${failed} sikertelen` : ""}.`
+  });
+});
+
+app.get("/api/admin/audit", requireAdmin, async (request, response) => {
+  const requestedLimit = Number(request.query.limit);
+  const limit = Number.isSafeInteger(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 100) : 50;
+  const rows = await db.all(`
+    SELECT id, actor_email, action, target, details, created_at
+    FROM admin_audit_log
+    ORDER BY id DESC
+    LIMIT ?
+  `, [limit]);
+  response.json({
+    entries: rows.map((row) => ({
+      id: Number(row.id),
+      actorEmail: row.actor_email,
+      action: row.action,
+      target: row.target,
+      details: row.details,
+      createdAt: row.created_at
+    }))
+  });
 });
 
 app.post("/api/admin/catalog", requireAdmin, async (request, response) => {
@@ -3457,7 +4517,10 @@ app.patch("/api/admin/users/:id/role", requireAdmin, async (request, response) =
   }
 
   const result = await db.transaction(async (transaction) => {
-    const target = await transaction.get("SELECT id, email, role, created_at FROM users WHERE id = ?", [id]);
+    const target = await transaction.get(
+      "SELECT id, email, role, display_name, email_notifications, created_at FROM users WHERE id = ?",
+      [id]
+    );
     if (!target) return { error: "not_found" };
     if (target.id === request.user.id && role !== "admin") return { error: "self_demotion" };
     if (target.role === "admin" && role !== "admin") {
@@ -3471,6 +4534,7 @@ app.patch("/api/admin/users/:id/role", requireAdmin, async (request, response) =
   if (result.error === "self_demotion" || result.error === "last_admin") {
     return response.status(409).json({ code: result.error, message: "Az utolsó adminfiók jogosultsága nem vonható vissza." });
   }
+  await recordAdminAudit(request.user, "user.role", result.user.email, `Új szerepkör: ${role}`);
   response.json({ user: result.user });
 });
 

@@ -20,6 +20,8 @@
     <script src="./js/tv-platform.js" defer></script>
     <script src="./js/recap.js" defer></script>
     <script src="./js/catalog-filter.js" defer></script>
+    <script src="./js/search-history.js" defer></script>
+    <script src="./js/list-backup.js" defer></script>
     <script src="./js/turnstile.js" defer></script>
     <script src="./js/support-chat-widget.js" defer></script>
     <script src="./js/support-chat.js" defer></script>
@@ -43,12 +45,15 @@
         <button class="nav-link" data-view="saved">Saját listám <span id="saved-count" class="count-badge">0</span></button>
         <button class="nav-link" id="admin-nav" data-open-admin hidden>Admin</button>
       </nav>
-      <label class="search-box">
-        <span class="sr-only">Keresés cím alapján</span>
-        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg>
-        <input id="search" type="search" placeholder="Keress filmeket, sorozatokat…" autocomplete="off">
-        <kbd class="search-hint">/</kbd>
-      </label>
+      <div class="search-wrap">
+        <label class="search-box">
+          <span class="sr-only">Keresés cím alapján</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg>
+          <input id="search" type="search" placeholder="Keress filmeket, sorozatokat…" autocomplete="off">
+          <kbd class="search-hint">/</kbd>
+        </label>
+        <div class="search-recent" id="search-recent" aria-label="Legutóbbi keresések" hidden></div>
+      </div>
       <button class="profile-button" id="profile-button" aria-label="Profilmenü" aria-expanded="false" aria-controls="profile-menu">
         <span class="profile-avatar">M</span><span class="profile-label">Belépés</span>
       </button>
@@ -68,6 +73,7 @@
         <button type="button" class="profile-menu-item" data-profile-action="requests"><span aria-hidden="true">♧</span> Kérések</button>
         <button type="button" class="profile-menu-item" data-profile-action="support"><span aria-hidden="true">＄</span> Támogatás</button>
         <button type="button" class="profile-menu-item" data-profile-action="discord"><span aria-hidden="true">◉</span> Discord</button>
+        <button type="button" class="profile-menu-item" data-profile-action="account"><span aria-hidden="true">☺</span> Fiók és biztonság</button>
         <button type="button" class="profile-menu-item" data-profile-action="settings"><span aria-hidden="true">⚙</span> Beállítások</button>
         <button type="button" class="profile-menu-item" data-profile-action="copy-link"><span aria-hidden="true">⌁</span> Oldal link másolása</button>
         <button type="button" class="profile-menu-item" data-profile-action="reset-settings"><span aria-hidden="true">↺</span> Beállítások visszaállítása</button>
@@ -97,7 +103,7 @@
       </section>
 
       <section class="continue-watching" id="continue-watching" aria-labelledby="continue-watching-title" hidden>
-        <div class="row-heading"><div><h2 id="continue-watching-title">Folytatás</h2><p>A fiókodban mentett lejátszások</p></div></div>
+        <div class="row-heading"><div><h2 id="continue-watching-title">Folytatás</h2><p>A fiókodban mentett lejátszások</p></div><button type="button" class="button button-quiet" id="clear-continue-watching">Összes törlése</button></div>
         <div class="continue-watching-list" id="continue-watching-list"></div>
       </section>
 
@@ -225,6 +231,39 @@
         <button class="button button-quiet" id="dialog-share" type="button">Megosztás</button>
         <button class="button button-quiet" id="dialog-copy-title" type="button">Cím másolása</button>
         <button class="button button-quiet" id="dialog-send-tv" type="button" hidden>Lejátszás TV-n</button>
+        <section class="dialog-reviews" id="dialog-reviews" aria-labelledby="dialog-reviews-title">
+          <div class="dialog-reviews-heading">
+            <h3 id="dialog-reviews-title">Közösségi értékelések</h3>
+            <span class="reviews-summary" id="reviews-summary">Betöltés…</span>
+          </div>
+          <div class="review-list" id="review-list" aria-live="polite"></div>
+          <form class="review-form" id="review-form" hidden>
+            <label for="review-rating">Pontszám (1–10)</label>
+            <select id="review-rating" name="rating">
+              <option value="10">10 – Mestermű</option>
+              <option value="9">9 – Kiváló</option>
+              <option value="8">8 – Nagyon jó</option>
+              <option value="7">7 – Jó</option>
+              <option value="6">6 – Elfogadható</option>
+              <option value="5">5 – Közepes</option>
+              <option value="4">4 – Gyenge</option>
+              <option value="3">3 – Rossz</option>
+              <option value="2">2 – Nagyon rossz</option>
+              <option value="1">1 – Nézhetetlen</option>
+            </select>
+            <label for="review-comment">Hozzászólás <span>(nem kötelező)</span></label>
+            <textarea id="review-comment" name="comment" rows="3" maxlength="1000" placeholder="Mit gondolsz erről a címről?"></textarea>
+            <p class="form-error" id="review-error" role="alert" hidden></p>
+            <div class="review-form-actions">
+              <button class="button button-primary" id="review-submit" type="submit">Értékelés mentése</button>
+              <button class="button button-quiet" id="review-delete" type="button" hidden>Értékelés törlése</button>
+            </div>
+          </form>
+          <p class="review-login-note" id="review-login-note" hidden>
+            Az értékeléshez és hozzászóláshoz
+            <button type="button" class="link-button" id="review-login-button">jelentkezz be</button>.
+          </p>
+        </section>
         <p class="legal-note">A MovieX a TMDB metaadatait és hivatalos YouTube-előzeteseket jelenít meg. A videókat a megadott külső forrás játssza le; csak olyan tartalmat adj hozzá, amelynek terjesztési jogával rendelkezel.</p>
       </div>
     </dialog>
@@ -255,6 +294,7 @@
                 <option value="unwatched">Nézetlenek</option>
                 <option value="watched">Megnézettek</option>
               </select>
+              <button type="button" class="button button-quiet watch-season-toggle" id="watch-season-toggle" disabled>Évad megnézve</button>
             </div>
             <div id="watch-episode-list" aria-live="polite"></div>
             <button type="button" class="watch-next" id="watch-next-episode" disabled>→ Következő epizód</button>
@@ -406,6 +446,8 @@
           <button type="button" class="settings-tab is-active" data-settings-tab="playback" role="tab" aria-selected="true">Lejátszás</button>
           <button type="button" class="settings-tab" data-settings-tab="search" role="tab" aria-selected="false">Keresés</button>
           <button type="button" class="settings-tab" data-settings-tab="appearance" role="tab" aria-selected="false">Megjelenés</button>
+          <button type="button" class="settings-tab" data-settings-tab="account" role="tab" aria-selected="false">Fiók</button>
+          <button type="button" class="settings-tab" data-settings-tab="data" role="tab" aria-selected="false">Adatok</button>
         </div>
         <section class="settings-panel" data-settings-panel="playback">
           <label class="setting-row"><span><strong>Videó automatikus indítása</strong><small>Lejátszás gomb megnyomásakor induljon el a kiválasztott videó.</small></span><input type="checkbox" data-setting="autoplay"></label>
@@ -427,6 +469,84 @@
             </div>
           </div>
         </section>
+        <section class="settings-panel" data-settings-panel="account" hidden>
+          <div class="account-panel">
+            <p class="account-guest-note" id="account-guest-note" hidden>Fiókbeállításokhoz és jelszó módosításához jelentkezz be.</p>
+            <div id="account-settings-content" hidden>
+              <div class="account-identity">
+                <span>Bejelentkezett fiók</span>
+                <strong id="account-email">—</strong>
+              </div>
+              <form class="account-form" id="account-display-name-form">
+                <label for="account-display-name">Megjelenített név</label>
+                <p class="setting-footnote">Ez a név jelenik meg az értékeléseidnél. 2–40 karakter.</p>
+                <div class="account-inline-form">
+                  <input id="account-display-name" type="text" minlength="2" maxlength="40" autocomplete="nickname" placeholder="Például MovieX rajongó">
+                  <button class="button button-quiet" id="account-display-name-submit" type="submit">Név mentése</button>
+                </div>
+                <p class="form-error" id="account-display-name-error" role="alert" hidden></p>
+                <p class="setting-footnote account-status" id="account-display-name-status" role="status" hidden></p>
+              </form>
+              <form class="account-form" id="account-password-form">
+                <h3>Jelszó módosítása</h3>
+                <p class="setting-footnote">A jelszócsere után a többi eszközön lévő munkamenet lezárul.</p>
+                <label for="account-current-password">Jelenlegi jelszó</label>
+                <input id="account-current-password" type="password" autocomplete="current-password" required>
+                <label for="account-new-password">Új jelszó</label>
+                <input id="account-new-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+                <label for="account-new-password-confirm">Új jelszó ismét</label>
+                <input id="account-new-password-confirm" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+                <p class="form-error" id="account-password-error" role="alert" hidden></p>
+                <p class="setting-footnote account-status" id="account-password-status" role="status" hidden></p>
+                <button class="button button-primary" id="account-password-submit" type="submit">Jelszó módosítása</button>
+              </form>
+              <form class="account-form" id="account-email-form">
+                <h3>E-mail értesítések</h3>
+                <p class="setting-footnote">Hírlevelek és újdonságok e-mailben. A biztonsági levelek (például jelszó-visszaállítás) ettől függetlenül megérkeznek.</p>
+                <label class="account-checkbox">
+                  <input type="checkbox" id="account-email-notifications">
+                  <span>Kapjak e-mail értesítéseket a MovieX újdonságairól</span>
+                </label>
+                <p class="form-error" id="account-email-error" role="alert" hidden></p>
+                <p class="setting-footnote account-status" id="account-email-status" role="status" hidden></p>
+                <button class="button button-quiet" id="account-email-submit" type="submit">Beállítás mentése</button>
+              </form>
+              <div class="account-form account-sessions">
+                <h3>Munkamenetek</h3>
+                <p class="setting-footnote">Aktív munkamenetek: <strong id="account-session-count">—</strong></p>
+                <button class="button button-quiet" id="account-logout-others" type="button">Kiléptetés más eszközökről</button>
+                <p class="setting-footnote account-status" id="account-sessions-status" role="status" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="settings-panel" data-settings-panel="data" hidden>
+          <div class="setting-row setting-action-row">
+            <span><strong>Saját lista exportálása</strong><small>Mentett filmjeid és sorozataid letöltése JSON-fájlként.</small></span>
+            <button type="button" class="button button-quiet" id="export-saved-list">Exportálás</button>
+          </div>
+          <div class="setting-row setting-action-row">
+            <span><strong>Saját lista importálása</strong><small>Korábbi MovieX-mentés visszatöltése. A meglévő címek frissülnek, az újak hozzáadódnak.</small></span>
+            <button type="button" class="button button-quiet" id="import-saved-list-button">Importálás</button>
+            <input id="import-saved-list" type="file" accept="application/json,.json" hidden>
+          </div>
+          <p class="setting-footnote setting-backup-status" id="list-backup-status" role="status" hidden></p>
+          <div class="shared-list-panel" id="shared-list-panel">
+            <h3>Saját lista megosztása</h3>
+            <p class="setting-footnote">Hozz létre egy nyilvános, csak olvasható linket, amelyen mások megnézhetik a mentett filmjeidet és sorozataidat. A link bármikor visszavonható, és mindig a lista aktuális állapotát mutatja.</p>
+            <p class="setting-footnote" id="shared-list-login-note" hidden>A lista megosztásához jelentkezz be.</p>
+            <button class="button button-quiet" id="create-shared-list" type="button" hidden>Megosztási link létrehozása</button>
+            <div class="shared-list-actions" id="shared-list-actions" hidden>
+              <label class="sr-only" for="shared-list-url">Megosztott lista linkje</label>
+              <input id="shared-list-url" type="url" readonly>
+              <div class="shared-list-buttons">
+                <button class="button button-quiet" id="copy-shared-list" type="button">Link másolása</button>
+                <button class="button button-quiet" id="delete-shared-list" type="button">Megosztás megszüntetése</button>
+              </div>
+            </div>
+            <p class="setting-footnote account-status" id="shared-list-status" role="status" hidden></p>
+          </div>
+        </section>
         <p class="settings-footnote">A beállításokat ezen az eszközön mentjük.</p>
       </div>
     </dialog>
@@ -442,6 +562,8 @@
           <div><strong id="recap-saved-count">0</strong><span>saját listás cím</span></div>
           <div><strong id="recap-progress-count">0</strong><span>folytatható cím</span></div>
           <div><strong id="recap-watched-minutes">0</strong><span>perc elmentett pozíció</span></div>
+          <div><strong id="recap-movie-count">0</strong><span>film</span></div>
+          <div><strong id="recap-tv-count">0</strong><span>sorozat</span></div>
         </div>
         <p class="recap-highlight">Legnépszerűbb műfajod: <strong id="recap-top-genre">Még nincs</strong></p>
         <p class="recap-highlight">Legutóbbi cím: <strong id="recap-recent-title">Még nincs</strong></p>
@@ -473,63 +595,232 @@
       </div>
     </dialog>
 
-    <dialog id="admin-dialog" class="admin-dialog">
+    <dialog id="shared-list-dialog" class="settings-dialog shared-list-dialog" aria-labelledby="shared-list-title">
+      <button class="dialog-close" id="close-shared-list-dialog" aria-label="Megosztott lista bezárása">×</button>
+      <div class="settings-content">
+        <p class="eyebrow">MOVIEX · MEGOSZTOTT LISTA</p>
+        <h2 id="shared-list-title">Megosztott lista</h2>
+        <p class="shared-list-meta" id="shared-list-meta">Betöltés…</p>
+        <p class="form-error" id="shared-list-error" role="alert" hidden></p>
+        <div class="shared-list-items" id="shared-list-items" aria-live="polite"></div>
+      </div>
+    </dialog>
+
+    <dialog id="admin-dialog" class="admin-dialog" aria-labelledby="admin-title">
       <button class="dialog-close" id="close-admin-dialog" aria-label="Ablak bezárása">×</button>
-      <div class="admin-content">
-        <p class="eyebrow">MOVIEX · ADMIN</p>
-        <h2>Admin panel</h2>
-        <nav class="admin-section-nav" aria-label="Admin menüpontok">
-          <button type="button" class="button button-quiet" data-admin-section="accounts">Fiókok</button>
-          <button type="button" class="button button-quiet" data-admin-section="requests">Filmkérések</button>
-          <button type="button" class="button button-primary" data-admin-section="sources">Források és tömeges kezelés</button>
-        </nav>
-        <div class="admin-stats">
-          <div><span>Felhasználók</span><strong id="admin-total-users">—</strong></div>
-          <div><span>Adminok</span><strong id="admin-total-admins">—</strong></div>
-          <div><span>Új fiók (7 nap)</span><strong id="admin-new-users">—</strong></div>
-        </div>
-        <section class="admin-health" aria-label="Rendszerállapot">
-          <div><span>API</span><strong id="admin-api-health">—</strong></div>
-          <div><span>Nyilvános konfiguráció</span><strong id="admin-public-config-health">—</strong></div>
-          <div><span>Állapotellenőrzés</span><strong id="admin-health-time">—</strong></div>
-        </section>
-        <div class="admin-table-heading">
-          <h3>Áttekintés</h3>
-          <button class="button button-quiet" id="refresh-admin-overview" type="button">Állapot frissítése</button>
-        </div>
-        <section class="admin-overview" aria-label="Admin áttekintés">
-          <div><span>Katalóguscímek</span><strong id="admin-overview-catalog">—</strong></div>
-          <div><span>Médiaforrások</span><strong id="admin-overview-links">—</strong></div>
-          <div><span>Összes kérés</span><strong id="admin-overview-requests">—</strong></div>
-          <div><span>Függőben</span><strong id="admin-overview-pending">—</strong></div>
-        </section>
-        <div class="admin-table-heading">
-          <h3>Fiókok kezelése</h3>
-          <div>
-            <button class="button button-quiet" id="export-admin-users" type="button">CSV export</button>
-            <button class="button button-quiet" id="refresh-admin">Frissítés</button>
+      <div class="admin-shell">
+        <aside class="admin-sidebar">
+          <div class="admin-sidebar-head">
+            <p class="eyebrow">MOVIEX · ADMIN</p>
+            <h2 id="admin-title">Admin központ</h2>
+            <p class="admin-sidebar-note">Fiókok, közösség, források és e-mailek kezelése egy letisztult vezérlőpulton.</p>
           </div>
-        </div>
-        <label class="sr-only" for="admin-user-search">Fiókok keresése</label>
-        <input id="admin-user-search" type="search" maxlength="100" placeholder="Fiók keresése e-mail vagy szerepkör szerint">
-        <p class="form-error" id="admin-error" role="alert" hidden></p>
-        <div class="admin-table-wrap">
-          <table>
-            <thead><tr><th>E-mail-cím</th><th>Szerepkör</th><th>Regisztrált</th></tr></thead>
-            <tbody id="admin-user-rows"></tbody>
-          </table>
-        </div>
-        <section class="admin-media-manager" aria-labelledby="admin-requests-title">
-          <div class="admin-table-heading">
-            <h3 id="admin-requests-title">Filmkérések kezelése</h3>
-            <button class="button button-quiet" id="refresh-requests">Frissítés</button>
+          <nav class="admin-section-nav" aria-label="Admin menüpontok">
+            <button type="button" class="admin-nav-item is-active" data-admin-section="overview"><span aria-hidden="true">▦</span><span>Áttekintés</span></button>
+            <button type="button" class="admin-nav-item" data-admin-section="accounts"><span aria-hidden="true">◉</span><span>Fiókok</span><b id="admin-nav-user-count">—</b></button>
+            <button type="button" class="admin-nav-item" data-admin-section="reviews"><span aria-hidden="true">★</span><span>Értékelések</span></button>
+            <button type="button" class="admin-nav-item" data-admin-section="requests"><span aria-hidden="true">✎</span><span>Filmkérések</span></button>
+            <button type="button" class="admin-nav-item" data-admin-section="email"><span aria-hidden="true">✉</span><span>E-mail központ</span></button>
+            <button type="button" class="admin-nav-item" data-admin-section="sources"><span aria-hidden="true">▶</span><span>Források és katalógus</span></button>
+            <button type="button" class="admin-nav-item" data-admin-section="audit"><span aria-hidden="true">◷</span><span>Admin napló</span></button>
+          </nav>
+          <div class="admin-sidebar-card">
+            <span class="admin-sidebar-card-label">Gyors tipp</span>
+            <p>A fiókoknál a kereső és a szerepkörszűrő egyszerre használható. Az e-mail központból tesztlevél és hírlevél is küldhető.</p>
           </div>
-          <p class="form-error" id="admin-request-error" role="alert" hidden></p>
-          <div class="request-admin-list" id="admin-request-list"></div>
-        </section>
-        <section class="admin-media-manager" aria-labelledby="admin-media-title">
-          <h3 id="admin-media-title">Videóforrások kezelése</h3>
-          <p>A mentett adatlapok fent láthatók: kattints egy címre a módosításhoz, nem kell újra megadnod a külső linkjét. Ha nincs külső adatlap, készíts saját film- vagy sorozatadatlapot. Külső film- vagy sorozatadatlapot TMDB-azonosítós linkkel vagy tömeges importtal adhatsz hozzá. Filmhez HTTPS-lejátszási forrást, sorozathoz évad- és epizódforrásokat adhatsz meg; az epizódforrásnak beágyazást engedélyező külső oldalnak kell lennie.</p>
+        </aside>
+        <div class="admin-content">
+          <section class="admin-panel" data-admin-panel="overview">
+            <header class="admin-panel-head">
+              <div>
+                <p class="eyebrow">ÁTTEKINTÉS</p>
+                <h3>Admin áttekintés</h3>
+                <p>Élő állapot, forgalmi számok és a legutóbbi adminisztrátori műveletek.</p>
+              </div>
+              <button class="button button-quiet" id="refresh-admin-overview" type="button">Állapot frissítése</button>
+            </header>
+            <div class="admin-stats">
+              <div class="admin-stat-card"><span>Felhasználók</span><strong id="admin-total-users">—</strong><small>összes regisztrált fiók</small></div>
+              <div class="admin-stat-card"><span>Adminok</span><strong id="admin-total-admins">—</strong><small>kezelési jogosultsággal</small></div>
+              <div class="admin-stat-card"><span>Új fiók (7 nap)</span><strong id="admin-new-users">—</strong><small>friss regisztráció</small></div>
+              <div class="admin-stat-card"><span>Aktív munkamenetek</span><strong id="admin-total-sessions">—</strong><small>bejelentkezve</small></div>
+              <div class="admin-stat-card"><span>Értékelések</span><strong id="admin-total-reviews">—</strong><small>közösségi vélemény</small></div>
+              <div class="admin-stat-card"><span>E-mail napló</span><strong id="admin-total-emails">—</strong><small id="admin-total-emails-note">kiküldött üzenet</small></div>
+            </div>
+            <section class="admin-health" aria-label="Rendszerállapot">
+              <div><span>API</span><strong id="admin-api-health">—</strong></div>
+              <div><span>Nyilvános konfiguráció</span><strong id="admin-public-config-health">—</strong></div>
+              <div><span>SMTP kapcsolat</span><strong id="admin-smtp-health">—</strong></div>
+              <div><span>Állapotellenőrzés</span><strong id="admin-health-time">—</strong></div>
+            </section>
+            <div class="admin-table-heading admin-subheading">
+              <h3>Számlálók</h3>
+            </div>
+            <section class="admin-overview" aria-label="Admin áttekintés">
+              <div><span>Katalóguscímek</span><strong id="admin-overview-catalog">—</strong></div>
+              <div><span>Médiaforrások</span><strong id="admin-overview-links">—</strong></div>
+              <div><span>Összes kérés</span><strong id="admin-overview-requests">—</strong></div>
+              <div><span>Függőben</span><strong id="admin-overview-pending">—</strong></div>
+              <div><span>Értékelések</span><strong id="admin-overview-reviews">—</strong></div>
+              <div><span>Megosztott listák</span><strong id="admin-overview-shared">—</strong></div>
+            </section>
+            <section class="admin-activity-card" aria-labelledby="admin-recent-audit-title">
+              <div class="admin-table-heading">
+                <h3 id="admin-recent-audit-title">Legutóbbi admin műveletek</h3>
+                <button class="button button-quiet" type="button" data-admin-jump="audit">Teljes napló</button>
+              </div>
+              <div id="admin-recent-audit" class="admin-audit-list admin-audit-preview" aria-live="polite"></div>
+            </section>
+          </section>
+
+          <section class="admin-panel" data-admin-panel="accounts" hidden>
+            <header class="admin-panel-head">
+              <div>
+                <p class="eyebrow">FELHASZNÁLÓK</p>
+                <h3>Fiókok kezelése</h3>
+                <p>Keresés, szerepkör módosítása, jelszó-visszaállító e-mail küldése, kiléptetés és törlés.</p>
+              </div>
+              <div class="admin-head-actions">
+                <button class="button button-quiet" id="export-admin-users" type="button">CSV export</button>
+                <button class="button button-quiet" id="refresh-admin" type="button">Frissítés</button>
+              </div>
+            </header>
+            <div class="admin-toolbar">
+              <div class="admin-search-field">
+                <label class="sr-only" for="admin-user-search">Fiókok keresése</label>
+                <input id="admin-user-search" type="search" maxlength="100" placeholder="Keresés név, e-mail vagy szerepkör szerint">
+              </div>
+              <label class="admin-filter-field" for="admin-user-role-filter">
+                <span>Szerepkör</span>
+                <select id="admin-user-role-filter">
+                  <option value="all">Összes</option>
+                  <option value="admin">Adminok</option>
+                  <option value="user">Felhasználók</option>
+                </select>
+              </label>
+              <span class="admin-count-pill" id="admin-user-count">— fiók</span>
+            </div>
+            <p class="form-error" id="admin-error" role="alert" hidden></p>
+            <div class="admin-table-wrap">
+              <table>
+                <thead><tr><th>Felhasználó</th><th>Szerepkör</th><th>Aktivitás</th><th>Munkamenet</th><th>Regisztrált</th><th>Műveletek</th></tr></thead>
+                <tbody id="admin-user-rows"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="admin-panel" data-admin-panel="reviews" hidden>
+            <header class="admin-panel-head">
+              <div>
+                <p class="eyebrow">KÖZÖSSÉG</p>
+                <h3 id="admin-reviews-title">Közösségi értékelések</h3>
+                <p>Itt kereshetsz a címek, szerzők és hozzászólások között, és eltávolíthatod a nem kívánatos értékeléseket.</p>
+              </div>
+              <button class="button button-quiet" id="refresh-admin-reviews" type="button">Frissítés</button>
+            </header>
+            <div class="admin-toolbar admin-toolbar-single">
+              <div class="admin-search-field">
+                <label class="sr-only" for="admin-review-search">Értékelések keresése</label>
+                <input id="admin-review-search" type="search" maxlength="100" placeholder="Keresés cím, szerző, e-mail vagy hozzászólás szerint">
+              </div>
+            </div>
+            <p class="form-error" id="admin-review-error" role="alert" hidden></p>
+            <div class="admin-review-list" id="admin-review-list" aria-live="polite"></div>
+          </section>
+
+          <section class="admin-panel" data-admin-panel="requests" hidden>
+            <header class="admin-panel-head">
+              <div>
+                <p class="eyebrow">FILMKÉRÉSEK</p>
+                <h3 id="admin-requests-title">Filmkérések kezelése</h3>
+                <p>A felhasználók által kért címek átnézése és állapotuk frissítése.</p>
+              </div>
+              <button class="button button-quiet" id="refresh-requests" type="button">Frissítés</button>
+            </header>
+            <p class="form-error" id="admin-request-error" role="alert" hidden></p>
+            <div class="request-admin-list" id="admin-request-list"></div>
+          </section>
+
+          <section class="admin-panel" data-admin-panel="email" hidden>
+            <header class="admin-panel-head">
+              <div>
+                <p class="eyebrow">SMTP ÉS LEVELEK</p>
+                <h3>E-mail központ</h3>
+                <p>Teszteld az SMTP-kapcsolatot, küldj célzott hírlevelet, és kövesd nyomon az elküldött vagy sikertelen leveleket.</p>
+              </div>
+              <button class="button button-quiet" id="refresh-admin-email" type="button">Frissítés</button>
+            </header>
+            <div class="admin-email-overview">
+              <div class="admin-smtp-card">
+                <div class="admin-smtp-card-head">
+                  <div>
+                    <span class="admin-card-label">SMTP állapot</span>
+                    <strong id="admin-smtp-status">Betöltés…</strong>
+                  </div>
+                  <span class="admin-status-badge" id="admin-smtp-badge">…</span>
+                </div>
+                <dl class="admin-smtp-details">
+                  <div><dt>Szerver</dt><dd id="admin-smtp-host">—</dd></div>
+                  <div><dt>Feladó</dt><dd id="admin-smtp-from">—</dd></div>
+                  <div><dt>Titkosítás</dt><dd id="admin-smtp-secure">—</dd></div>
+                </dl>
+              </div>
+              <div class="admin-email-stats">
+                <div><span>Elküldve (7 nap)</span><strong id="admin-email-sent">—</strong></div>
+                <div><span>Sikertelen (7 nap)</span><strong id="admin-email-failed">—</strong></div>
+                <div><span>Kihagyva (7 nap)</span><strong id="admin-email-skipped">—</strong></div>
+                <div><span>Feliratkozott</span><strong id="admin-email-subscribers">—</strong></div>
+                <div><span>Leiratkozott</span><strong id="admin-email-unsubscribed">—</strong></div>
+              </div>
+            </div>
+            <div class="admin-email-forms">
+              <form id="admin-email-test-form" class="admin-email-card">
+                <h4>Teszt e-mail küldése</h4>
+                <p>Ellenőrizd, hogy a beállított SMTP-szerver valóban kézbesíti a leveleket.</p>
+                <label for="admin-email-test-to">Címzett</label>
+                <input id="admin-email-test-to" type="email" maxlength="254" placeholder="sajat@email.hu" autocomplete="email">
+                <button class="button button-quiet" id="admin-email-test-submit" type="submit">Teszt e-mail küldése</button>
+                <p class="setting-footnote account-status" id="admin-email-test-status" role="status" hidden></p>
+                <p class="form-error" id="admin-email-test-error" role="alert" hidden></p>
+              </form>
+              <form id="admin-email-broadcast-form" class="admin-email-card">
+                <h4>Hírlevél küldése</h4>
+                <p>Szép, MovieX-stílusú e-mailt küld a kiválasztott felhasználóknak. A levelet kikapcsolt értesítésű fiókok kimaradnak.</p>
+                <div class="admin-email-inline">
+                  <label for="admin-email-broadcast-subject">Tárgy</label>
+                  <input id="admin-email-broadcast-subject" type="text" minlength="3" maxlength="120" placeholder="Újdonságok a MovieX-en" required>
+                </div>
+                <div class="admin-email-inline">
+                  <label for="admin-email-broadcast-audience">Célcsoport</label>
+                  <select id="admin-email-broadcast-audience">
+                    <option value="all">Mindenki, aki kéri</option>
+                    <option value="users">Csak felhasználók</option>
+                    <option value="admins">Csak adminok</option>
+                  </select>
+                </div>
+                <label for="admin-email-broadcast-message">Üzenet</label>
+                <textarea id="admin-email-broadcast-message" rows="5" minlength="10" maxlength="4000" placeholder="Írd le az újdonságokat, eseményeket vagy fontos tudnivalókat…" required></textarea>
+                <button class="button button-primary" id="admin-email-broadcast-submit" type="submit">Hírlevél elküldése</button>
+                <p class="setting-footnote account-status" id="admin-email-broadcast-status" role="status" hidden></p>
+                <p class="form-error" id="admin-email-broadcast-error" role="alert" hidden></p>
+              </form>
+            </div>
+            <section class="admin-email-log-card" aria-labelledby="admin-email-log-title">
+              <div class="admin-table-heading">
+                <h4 id="admin-email-log-title">Legutóbbi e-mailek</h4>
+              </div>
+              <div class="admin-email-log" id="admin-email-log" aria-live="polite"></div>
+            </section>
+          </section>
+
+          <section class="admin-panel" data-admin-panel="sources" hidden>
+            <header class="admin-panel-head">
+              <div>
+                <p class="eyebrow">KATALÓGUS ÉS FORRÁSOK</p>
+                <h3 id="admin-media-title">Videóforrások kezelése</h3>
+                <p>A mentett adatlapok alább láthatók: kattints egy címre a módosításhoz, nem kell újra megadnod a külső linkjét. Ha nincs külső adatlap, készíts saját film- vagy sorozatadatlapot. Külső film- vagy sorozatadatlapot TMDB-azonosítós linkkel vagy tömeges importtal adhatsz hozzá. Filmhez HTTPS-lejátszási forrást, sorozathoz évad- és epizódforrásokat adhatsz meg; az epizódforrásnak beágyazást engedélyező külső oldalnak kell lennie.</p>
+              </div>
+            </header>
           <p class="form-error" id="media-manager-error" role="alert" hidden></p>
           <section class="admin-catalog-browser" aria-labelledby="admin-catalog-title">
             <div class="admin-table-heading">
@@ -652,8 +943,7 @@
             </form>
             <div class="media-link-rows" id="media-link-rows"></div>
           </div>
-        </section>
-        <section id="source-directory-panel" class="admin-media-manager source-directory-panel" aria-labelledby="source-directory-title" hidden>
+        <section id="source-directory-panel" class="admin-media-manager source-directory-panel" aria-labelledby="source-directory-title" aria-label="Összes forrás">
           <div class="admin-table-heading">
             <h3 id="source-directory-title">Összes forrás</h3>
             <button type="button" class="button button-quiet" id="refresh-source-directory">Frissítés</button>
@@ -684,6 +974,21 @@
             <button class="button button-primary" type="submit">Összes hozzáadása</button>
           </form>
         </section>
+          </section>
+
+          <section class="admin-panel" data-admin-panel="audit" hidden>
+            <header class="admin-panel-head">
+              <div>
+                <p class="eyebrow">BIZTONSÁG ÉS NYOMON KÖVETHETŐSÉG</p>
+                <h3>Admin napló</h3>
+                <p>Az adminisztrátori műveletek legutóbbi bejegyzései: fiókkezelés, értékelések, e-mailek és egyéb változtatások.</p>
+              </div>
+              <button class="button button-quiet" id="refresh-admin-audit" type="button">Frissítés</button>
+            </header>
+            <p class="form-error" id="admin-audit-error" role="alert" hidden></p>
+            <div class="admin-audit-list" id="admin-audit-list" aria-live="polite"></div>
+          </section>
+        </div>
       </div>
     </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>

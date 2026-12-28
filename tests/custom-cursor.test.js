@@ -55,7 +55,7 @@ test("service worker cache includes the top-layer cursor", () => {
     path.join(__dirname, "..", "service-worker.js"),
     "utf8"
   );
-  assert.match(serviceWorker, /moviex-shell-v54/);
+  assert.match(serviceWorker, /moviex-shell-v57/);
 });
 
 test("service worker update bypasses HTTP cache", () => {

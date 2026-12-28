@@ -68,6 +68,8 @@ const db = {
           password_salt TEXT NOT NULL,
           password_hash TEXT NOT NULL,
           role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+          display_name TEXT NOT NULL DEFAULT '',
+          email_notifications INTEGER NOT NULL DEFAULT 1 CHECK (email_notifications IN (0, 1)),
           created_at TEXT NOT NULL
         );
 
@@ -216,6 +218,46 @@ const db = {
           updated_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS reviews (
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          media_type TEXT NOT NULL CHECK (media_type IN ('movie', 'tv')),
+          tmdb_id INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 10),
+          comment TEXT NOT NULL DEFAULT '',
+          record_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (user_id, media_type, tmdb_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS shared_lists (
+          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          token TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS email_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          recipient TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('sent', 'failed', 'skipped')),
+          error TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS admin_audit_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          actor_email TEXT NOT NULL DEFAULT '',
+          action TEXT NOT NULL,
+          target TEXT NOT NULL DEFAULT '',
+          details TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
         CREATE INDEX IF NOT EXISTS passkey_challenges_expiry_idx ON passkey_challenges(expires_at);
         CREATE INDEX IF NOT EXISTS passkey_credentials_user_idx ON passkey_credentials(user_id);
@@ -229,7 +271,20 @@ const db = {
         CREATE INDEX IF NOT EXISTS media_links_title_idx ON media_links(media_type, tmdb_id);
         CREATE INDEX IF NOT EXISTS media_requests_user_idx ON media_requests(user_id, created_at);
         CREATE INDEX IF NOT EXISTS media_requests_status_idx ON media_requests(status, created_at);
+        CREATE INDEX IF NOT EXISTS reviews_title_idx ON reviews(media_type, tmdb_id, updated_at);
+        CREATE INDEX IF NOT EXISTS reviews_user_idx ON reviews(user_id, updated_at);
+        CREATE INDEX IF NOT EXISTS shared_lists_token_idx ON shared_lists(token);
+        CREATE INDEX IF NOT EXISTS email_log_created_idx ON email_log(created_at);
+        CREATE INDEX IF NOT EXISTS email_log_user_idx ON email_log(user_id, created_at);
+        CREATE INDEX IF NOT EXISTS admin_audit_created_idx ON admin_audit_log(created_at);
       `);
+      const userColumns = new Set(sqlite.pragma("table_info(users)").map((column) => column.name));
+      if (!userColumns.has("display_name")) {
+        sqlite.exec("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''");
+      }
+      if (!userColumns.has("email_notifications")) {
+        sqlite.exec("ALTER TABLE users ADD COLUMN email_notifications INTEGER NOT NULL DEFAULT 1");
+      }
       const pairingColumns = new Set(sqlite.pragma("table_info(device_pairings)").map((column) => column.name));
       if (!pairingColumns.has("device_id")) {
         sqlite.exec("ALTER TABLE device_pairings ADD COLUMN device_id TEXT");
@@ -307,11 +362,20 @@ const db = {
         password_salt CHAR(32) NOT NULL,
         password_hash CHAR(128) NOT NULL,
         role ENUM('user', 'admin') NOT NULL DEFAULT 'user',
+        display_name VARCHAR(40) NOT NULL DEFAULT '',
+        email_notifications TINYINT UNSIGNED NOT NULL DEFAULT 1,
         created_at VARCHAR(32) NOT NULL,
         PRIMARY KEY (id),
         UNIQUE KEY users_email_unique (email)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+    const [existingUserColumns] = await pool.query("SHOW COLUMNS FROM users");
+    if (!existingUserColumns.some((column) => column.Field === "display_name")) {
+      await pool.query("ALTER TABLE users ADD COLUMN display_name VARCHAR(40) NOT NULL DEFAULT '' AFTER role");
+    }
+    if (!existingUserColumns.some((column) => column.Field === "email_notifications")) {
+      await pool.query("ALTER TABLE users ADD COLUMN email_notifications TINYINT UNSIGNED NOT NULL DEFAULT 1 AFTER display_name");
+    }
     await pool.query(`
       CREATE TABLE IF NOT EXISTS sessions (
         token_hash CHAR(64) NOT NULL,
@@ -531,6 +595,63 @@ const db = {
         KEY media_requests_user_idx (user_id, created_at),
         KEY media_requests_status_idx (status, created_at),
         CONSTRAINT media_requests_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS reviews (
+        user_id BIGINT UNSIGNED NOT NULL,
+        media_type VARCHAR(8) NOT NULL,
+        tmdb_id BIGINT UNSIGNED NOT NULL,
+        title VARCHAR(300) NOT NULL,
+        rating TINYINT UNSIGNED NOT NULL,
+        comment TEXT NOT NULL,
+        record_json LONGTEXT NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        updated_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (user_id, media_type, tmdb_id),
+        KEY reviews_title_idx (media_type, tmdb_id, updated_at),
+        KEY reviews_user_idx (user_id, updated_at),
+        CONSTRAINT reviews_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS shared_lists (
+        user_id BIGINT UNSIGNED NOT NULL,
+        token CHAR(32) NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (user_id),
+        UNIQUE KEY shared_lists_token_unique (token),
+        CONSTRAINT shared_lists_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS email_log (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        user_id BIGINT UNSIGNED NULL,
+        recipient VARCHAR(254) NOT NULL,
+        subject VARCHAR(200) NOT NULL,
+        kind VARCHAR(40) NOT NULL,
+        status ENUM('sent', 'failed', 'skipped') NOT NULL,
+        error VARCHAR(500) NOT NULL DEFAULT '',
+        created_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (id),
+        KEY email_log_created_idx (created_at),
+        KEY email_log_user_idx (user_id, created_at),
+        CONSTRAINT email_log_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS admin_audit_log (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        actor_id BIGINT UNSIGNED NULL,
+        actor_email VARCHAR(254) NOT NULL DEFAULT '',
+        action VARCHAR(60) NOT NULL,
+        target VARCHAR(254) NOT NULL DEFAULT '',
+        details VARCHAR(500) NOT NULL DEFAULT '',
+        created_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (id),
+        KEY admin_audit_created_idx (created_at),
+        CONSTRAINT admin_audit_actor_fk FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE SET NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
   },
