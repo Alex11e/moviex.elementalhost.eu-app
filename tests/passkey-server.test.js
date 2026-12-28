@@ -20,8 +20,16 @@ function freePort() {
 }
 
 async function waitForServer(url, child) {
+  let stderr = "";
+  let stdout = "";
+  child.stderr?.on("data", (chunk) => { stderr += chunk.toString(); });
+  child.stdout?.on("data", (chunk) => { stdout += chunk.toString(); });
   for (let attempt = 0; attempt < 50; attempt++) {
-    if (child.exitCode !== null) throw new Error(`Passkey test server exited with ${child.exitCode}.`);
+    if (child.exitCode !== null) {
+      throw new Error(
+        `Passkey test server exited with ${child.exitCode}.\n${stderr}${stdout}`
+      );
+    }
     try {
       const response = await fetch(url);
       if (response.ok) return;
@@ -46,7 +54,7 @@ test("passkey login options and registration auth are exposed", async (t) => {
       PUBLIC_BASE_URL: baseUrl,
       TURNSTILE_REQUIRED: "false"
     },
-    stdio: "ignore"
+    stdio: ["ignore", "pipe", "pipe"]
   });
 
   t.after(async () => {

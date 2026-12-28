@@ -1195,7 +1195,13 @@ function setupCustomCursor() {
   window.addEventListener("pointerup", () => cursor.classList.remove("is-pressing"));
   window.addEventListener("resize", queueCursorUpdate);
   if ("MutationObserver" in window) {
-    const dialogObserver = new MutationObserver(syncCursorContainer);
+    const dialogObserver = new MutationObserver(() => {
+      if (cursorIsPopover) {
+        if (cursor.matches(":popover-open")) cursor.hidePopover();
+        cursor.showPopover();
+      }
+      syncCursorContainer();
+    });
     document.querySelectorAll("dialog").forEach((dialogElement) => {
       dialogObserver.observe(dialogElement, { attributes: true, attributeFilter: ["open"] });
     });
@@ -5288,5 +5294,13 @@ window.addEventListener("offline", updateConnectionStatus);
 updateConnectionStatus();
 
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
-  navigator.serviceWorker.register("./service-worker.js").catch((error) => console.error("Service worker registration failed:", error));
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    const reloadKey = "moviex-sw-reloaded";
+    if (sessionStorage.getItem(reloadKey)) return;
+    sessionStorage.setItem(reloadKey, "1");
+    location.reload();
+  });
+  navigator.serviceWorker.register("./service-worker.js", { updateViaCache: "none" })
+    .then((registration) => registration.update())
+    .catch((error) => console.error("Service worker registration failed:", error));
 }

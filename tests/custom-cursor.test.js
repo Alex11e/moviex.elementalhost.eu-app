@@ -41,10 +41,25 @@ test("dialog cursor coordinates are relative to the dialog", () => {
   assert.match(app, /zIndex = "2147483647"/);
 });
 
-test("custom cursor uses a top-layer popover", () => {
+test("custom cursor reopens its top-layer popover after dialogs", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
   const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
   assert.match(html, /id="tv-cursor"[^>]*popover="manual"/);
+  assert.match(app, /cursor\.hidePopover\(\)/);
   assert.match(app, /cursor\.showPopover\(\)/);
   assert.match(app, /cursorIsPopover/);
+});
+
+test("service worker cache includes the top-layer cursor", () => {
+  const serviceWorker = fs.readFileSync(
+    path.join(__dirname, "..", "service-worker.js"),
+    "utf8"
+  );
+  assert.match(serviceWorker, /moviex-shell-v52/);
+});
+
+test("service worker update bypasses HTTP cache", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  assert.match(app, /updateViaCache:\s*"none"/);
+  assert.match(app, /registration\.update\(\)/);
 });

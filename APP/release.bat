@@ -119,9 +119,11 @@ cargo fmt --manifest-path Cargo.toml -- --check
 if errorlevel 1 goto :build_failed
 cargo test --manifest-path Cargo.toml
 if errorlevel 1 goto :build_failed
-npm --prefix .. run build
+call npm --prefix .. ci
 if errorlevel 1 goto :build_failed
-npm --prefix .. test
+call npm --prefix .. run build
+if errorlevel 1 goto :build_failed
+call npm --prefix .. test
 if errorlevel 1 goto :build_failed
 cargo tauri build --ci --bundles nsis,msi
 if errorlevel 1 goto :build_failed

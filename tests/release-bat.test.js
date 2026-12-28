@@ -1,0 +1,15 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+test("release batch calls npm commands without losing control", () => {
+  const releaseBat = fs.readFileSync(
+    path.join(__dirname, "..", "APP", "release.bat"),
+    "utf8"
+  );
+  assert.match(releaseBat, /call npm --prefix \.\. ci/);
+  assert.match(releaseBat, /call npm --prefix \.\. run build/);
+  assert.match(releaseBat, /call npm --prefix \.\. test/);
+  assert.doesNotMatch(releaseBat, /^\s*npm --prefix \.\./m);
+});
