@@ -26,4 +26,7 @@ test("recap summarizes personal activity", () => {
   assert.equal(result.watchedMinutes, 60);
   assert.equal(result.topGenre, "Akció");
   assert.equal(result.recentTitle, "Első film");
+  assert.deepEqual(JSON.parse(JSON.stringify(result.genreBreakdown)), [
+    { genre: "Akció", count: 2, share: 100 }
+  ]);
 });

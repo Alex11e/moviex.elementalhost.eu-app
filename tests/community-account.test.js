@@ -126,6 +126,13 @@ test("account, review, shared-list and admin management endpoints work together"
   assert.equal(reviews.data.reviews[0].author, "Teszt Elek");
   assert.equal(reviews.data.ownReview.rating, 9);
 
+  const myReviews = await api(baseUrl, "/api/reviews/mine", { cookie: userCookie });
+  assert.equal(myReviews.status, 200);
+  assert.equal(myReviews.data.reviews.length, 1);
+  assert.equal(myReviews.data.reviews[0].title, "Fight Club");
+  assert.equal(myReviews.data.reviews[0].rating, 9);
+  assert.equal(myReviews.data.reviews[0].record.title, "Fight Club");
+
   const community = await api(baseUrl, "/api/community/top");
   assert.equal(community.status, 200);
   assert.equal(community.data.titles.length, 1);

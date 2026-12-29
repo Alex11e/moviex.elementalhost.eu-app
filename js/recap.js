@@ -18,6 +18,14 @@
     const watchedMinutes = Math.round(progress.reduce((total, item) =>
       total + (Number(item.positionSeconds) || 0), 0) / 60);
     const recentTitle = history.find((item) => item && item.title)?.title || "";
+    const genreBreakdown = [...genreCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "hu"))
+      .slice(0, 6)
+      .map(([genre, count]) => ({
+        genre,
+        count,
+        share: titles.length ? Math.round((count / titles.length) * 100) : 0
+      }));
     return {
       historyCount: history.length,
       savedCount: saved.length,
@@ -26,7 +34,8 @@
       tvCount: titles.filter((item) => item.mediaType === "tv").length,
       watchedMinutes,
       topGenre,
-      recentTitle
+      recentTitle,
+      genreBreakdown
     };
   }
 

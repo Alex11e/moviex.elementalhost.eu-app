@@ -36,5 +36,16 @@
     return { effectiveAdblock, policy };
   }
 
-  window.moviexVideoSourcePolicy = { applyIframePolicy, policyFor };
+  function isLocalVideoPlayer(value, origin) {
+    try {
+      const url = new URL(value, origin);
+      return url.origin === origin && url.pathname === "/player" &&
+        [...url.searchParams.keys()].length === 1 &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(url.searchParams.get("v") || "");
+    } catch {
+      return false;
+    }
+  }
+
+  window.moviexVideoSourcePolicy = { applyIframePolicy, policyFor, isLocalVideoPlayer };
 })();

@@ -5,7 +5,7 @@ require("dotenv").config();
 const crypto = require("node:crypto");
 const net = require("node:net");
 const path = require("node:path");
-const { promisify } = require("node:util");
+const { promisify, isDeepStrictEqual } = require("node:util");
 const express = require("express");
 const compression = require("compression");
 const { rateLimit } = require("express-rate-limit");
@@ -17,6 +17,8 @@ const {
   verifyRegistrationResponse
 } = require("@simplewebauthn/server");
 const db = require("./db");
+const createCatalogMergeTools = require("./js/catalog-merge");
+const createLocalVideosRouter = require("./local-videos");
 
 const app = express();
 const ROOT = __dirname;
@@ -94,6 +96,9 @@ const STATIC_FILES = new Map([
   ["/js/tv-platform.js", "js/tv-platform.js"],
   ["/js/recap.js", "js/recap.js"],
   ["/js/catalog-filter.js", "js/catalog-filter.js"],
+  ["/js/catalog-merge.js", "js/catalog-merge.js"],
+  ["/js/recommendations.js", "js/recommendations.js"],
+  ["/js/library.js", "js/library.js"],
   ["/js/search-history.js", "js/search-history.js"],
   ["/js/list-backup.js", "js/list-backup.js"],
   ["/js/maintenance.js", "js/maintenance.js"],
@@ -183,6 +188,25 @@ if (!Number.isInteger(TRUST_PROXY_HOPS) || TRUST_PROXY_HOPS < 0) {
   throw new Error("TRUST_PROXY_HOPS must be a non-negative integer.");
 }
 app.set("trust proxy", TRUST_PROXY_HOPS);
+const requestBodyTimers = new WeakMap();
+function clearRequestBodyTimeout(request) {
+  const timer = requestBodyTimers.get(request);
+  if (timer) clearTimeout(timer);
+  requestBodyTimers.delete(request);
+}
+app.use((request, response, next) => {
+  const timer = setTimeout(() => {
+    if (!request.complete) {
+      logServerEvent("warn", "request_body_timeout", { method: request.method, path: request.path });
+      request.destroy();
+    }
+  }, 5 * 60 * 1000);
+  timer.unref();
+  requestBodyTimers.set(request, timer);
+  request.once("end", () => clearRequestBodyTimeout(request));
+  response.once("close", () => clearRequestBodyTimeout(request));
+  next();
+});
 app.use(express.json({ limit: "100kb" }));
 app.use(compression({
   threshold: 1024,
@@ -736,9 +760,13 @@ async function requestTmdb(endpoint, parameters = {}) {
 
   const cacheKey = url.toString();
   const cached = tmdbCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
-  if (cached) tmdbCache.delete(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    tmdbCache.delete(cacheKey);
+    tmdbCache.set(cacheKey, cached);
+    return cached.value;
+  }
   if (tmdbInflight.has(cacheKey)) return tmdbInflight.get(cacheKey);
+  const staleValue = cached?.value;
 
   const inflight = (async () => {
     let response;
@@ -748,6 +776,10 @@ async function requestTmdb(endpoint, parameters = {}) {
         signal: AbortSignal.timeout(12000)
       });
     } catch {
+      if (staleValue) {
+        logServerEvent("warn", "tmdb_stale_fallback", { reason: "network_error" });
+        return staleValue;
+      }
       const error = new Error("A TMDB API nem érhető el. Ellenőrizd az internetkapcsolatot, majd próbáld újra.");
       error.status = 502;
       error.code = "tmdb_unavailable";
@@ -755,6 +787,10 @@ async function requestTmdb(endpoint, parameters = {}) {
     }
 
     if (!response.ok) {
+      if (staleValue && response.status !== 401 && response.status !== 403) {
+        logServerEvent("warn", "tmdb_stale_fallback", { reason: `http_${response.status}` });
+        return staleValue;
+      }
       const error = response.status === 401 || response.status === 403
         ? new Error("A TMDB elutasította az API tokent. Ellenőrizd a TMDB_ACCESS_TOKEN értékét.")
         : response.status === 429
@@ -766,7 +802,10 @@ async function requestTmdb(endpoint, parameters = {}) {
     }
 
     const value = await response.json();
-    if (tmdbCache.size >= TMDB_CACHE_MAX_ENTRIES) tmdbCache.delete(tmdbCache.keys().next().value);
+    if (!tmdbCache.has(cacheKey) && tmdbCache.size >= TMDB_CACHE_MAX_ENTRIES) {
+      tmdbCache.delete(tmdbCache.keys().next().value);
+    }
+    tmdbCache.delete(cacheKey);
     tmdbCache.set(cacheKey, { value, expiresAt: Date.now() + TMDB_CACHE_TTL_MS });
     return value;
   })();
@@ -946,6 +985,10 @@ function requireAdmin(request, response, next) {
   }
   next();
 }
+
+app.use(createLocalVideosRouter({
+  db, requireAuth, requireAdmin, logServerEvent, safeLogErrorMessage, recordAdminAudit, clearRequestBodyTimeout
+}));
 
 function validEmail(value) {
   return typeof value === "string" && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
@@ -1689,6 +1732,7 @@ app.get("/api/catalog", async (request, response, next) => {
       include_adult: "false",
       page
     });
+    response.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
     response.json({
       results: normalizeResults(data.results, type),
       page: data.page,
@@ -1700,7 +1744,7 @@ app.get("/api/catalog", async (request, response, next) => {
   }
 });
 
-app.get("/api/search", async (request, response, next) => {
+async function searchCatalog(request, response, next) {
   const query = typeof request.query.query === "string" ? request.query.query.trim() : "";
   const page = request.query.page === undefined ? 1 : Number(request.query.page);
   if (!query || query.length > 80 || !Number.isInteger(page) || page < 1 || page > 500) {
@@ -1712,6 +1756,7 @@ app.get("/api/search", async (request, response, next) => {
 
   try {
     const searchData = await requestTmdb("search/multi", { query, include_adult: "false", page });
+    response.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
     response.json({
       results: normalizeResults(searchData.results),
       page: searchData.page,
@@ -1721,9 +1766,49 @@ app.get("/api/search", async (request, response, next) => {
   } catch (error) {
     next(error);
   }
-});
+}
 
-app.get("/api/details/:mediaType/:tmdbId", async (request, response, next) => {
+app.get("/api/search", searchCatalog);
+
+function normalizeWatchProviders(providersPayload) {
+  const results = providersPayload?.["watch/providers"]?.results ?? providersPayload?.results;
+  if (!results || typeof results !== "object") return null;
+  const region = results.HU ? "HU"
+    : results.US ? "US"
+      : Object.keys(results).find((code) => results[code] && typeof results[code] === "object");
+  const entry = region ? results[region] : null;
+  if (!entry || typeof entry !== "object") return null;
+  const cleanList = (list) => (Array.isArray(list) ? list : [])
+    .filter((provider) => provider && typeof provider.provider_name === "string" && provider.provider_name.trim())
+    .slice(0, 8)
+    .map((provider) => ({
+      name: provider.provider_name.trim(),
+      logoPath: typeof provider.logo_path === "string" ? provider.logo_path : ""
+    }));
+  const groups = {
+    flatrate: cleanList(entry.flatrate),
+    free: cleanList(entry.free),
+    ads: cleanList(entry.ads),
+    rent: cleanList(entry.rent),
+    buy: cleanList(entry.buy)
+  };
+  if (!Object.values(groups).some((list) => list.length)) return null;
+  let link = "";
+  if (typeof entry.link === "string") {
+    try {
+      const url = new URL(entry.link);
+      if (url.protocol === "https:" && !url.username && !url.password &&
+          (url.hostname === "themoviedb.org" || url.hostname.endsWith(".themoviedb.org"))) {
+        link = url.href;
+      }
+    } catch {
+      link = "";
+    }
+  }
+  return { region, link, ...groups };
+}
+
+async function getTitleDetails(request, response, next) {
   const { mediaType } = request.params;
   const tmdbId = Number(request.params.tmdbId);
   if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1) {
@@ -1755,15 +1840,58 @@ app.get("/api/details/:mediaType/:tmdbId", async (request, response, next) => {
           numberOfEpisodes: (catalogRecord.seasons || []).reduce((count, season) => count + season.episodeCount, 0),
           seasons: catalogRecord.seasons || [],
           officialTrailer: null,
+          cast: [],
+          crew: [],
+          watchProviders: null,
           isCustom: true
         });
         return;
       }
     }
     const [details, videoData] = await Promise.all([
-      requestTmdb(`${mediaType}/${tmdbId}`),
+      requestTmdb(`${mediaType}/${tmdbId}`, { append_to_response: "credits,watch/providers" }),
       requestTmdb(`${mediaType}/${tmdbId}/videos`)
     ]);
+    const creditSource = details.credits || {};
+    const cast = (creditSource.cast || [])
+      .filter((person) => typeof person?.name === "string" && person.name.trim())
+      .slice(0, 12)
+      .map((person) => ({
+        name: person.name.trim(),
+        character: typeof person.character === "string" ? person.character.trim() : "",
+        profilePath: person.profile_path || ""
+      }));
+    const crewRoleLabels = {
+      Director: "Rendező",
+      Writer: "Író",
+      Screenplay: "Forgatókönyv",
+      Creator: "Alkotó",
+      Showrunner: "Showrunner"
+    };
+    const crewMap = new Map();
+    for (const person of creditSource.crew || []) {
+      if (!person?.name || !crewRoleLabels[person.job]) continue;
+      const key = `${person.name}|${person.job}`;
+      if (!crewMap.has(key)) {
+        crewMap.set(key, {
+          name: person.name.trim(),
+          role: crewRoleLabels[person.job],
+          profilePath: person.profile_path || ""
+        });
+      }
+    }
+    for (const creator of details.created_by || []) {
+      if (!creator?.name) continue;
+      const key = `${creator.name}|Creator`;
+      if (!crewMap.has(key)) {
+        crewMap.set(key, {
+          name: creator.name.trim(),
+          role: crewRoleLabels.Creator,
+          profilePath: creator.profile_path || ""
+        });
+      }
+    }
+    const crew = [...crewMap.values()].slice(0, 8);
     const trailer = (videoData.results || []).find((video) =>
       video.site === "YouTube" &&
       video.type === "Trailer" &&
@@ -1810,14 +1938,19 @@ app.get("/api/details/:mediaType/:tmdbId", async (request, response, next) => {
       ),
       seasons,
       officialTrailer: trailer ? { key: trailer.key, name: trailer.name || "Hivatalos előzetes" } : null,
+      cast,
+      crew,
+      watchProviders: normalizeWatchProviders(details["watch/providers"]),
       isCustom: false
     });
   } catch (error) {
     next(error);
   }
-});
+}
 
-app.get("/api/details/tv/:tmdbId/seasons/:seasonNumber", async (request, response, next) => {
+app.get("/api/details/:mediaType/:tmdbId", getTitleDetails);
+
+async function getSeasonDetails(request, response, next) {
   const tmdbId = Number(request.params.tmdbId);
   const seasonNumber = Number(request.params.seasonNumber);
   if (!Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
@@ -1882,8 +2015,9 @@ app.get("/api/details/tv/:tmdbId/seasons/:seasonNumber", async (request, respons
   } catch (error) {
     next(error);
   }
-});
+}
 
+app.get("/api/details/tv/:tmdbId/seasons/:seasonNumber", getSeasonDetails);
 app.get("/api/artwork/:mediaType/:tmdbId", async (request, response, next) => {
   const { mediaType } = request.params;
   const tmdbId = Number(request.params.tmdbId);
@@ -1891,13 +2025,18 @@ app.get("/api/artwork/:mediaType/:tmdbId", async (request, response, next) => {
     return response.status(400).json({ code: "invalid_title", message: "Érvénytelen film- vagy sorozatazonosító." });
   }
   try {
-    response.json(await requestArtwork(mediaType, tmdbId));
+    const artwork = await requestArtwork(mediaType, tmdbId);
+    response.set("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
+    response.json(artwork);
   } catch (error) {
     next(error);
   }
 });
 
-app.get("/api/video-links/:mediaType/:tmdbId", async (request, response) => {
+app.get("/api/video-links/:mediaType/:tmdbId", (request, response, next) => {
+  response.set("Cache-Control", "no-store");
+  next();
+}, requireAuth, async (request, response) => {
   const { mediaType } = request.params;
   const tmdbId = Number(request.params.tmdbId);
   const hasSeason = request.query.seasonNumber !== undefined;
@@ -3732,7 +3871,7 @@ app.post("/api/admin/catalog", requireAdmin, async (request, response) => {
   response.status(201).json({ title });
 });
 
-app.post("/api/admin/catalog/merge", requireAdmin, async (request, response, next) => {
+async function mergeCatalogTitle(request, response, next) {
   const body = request.body || {};
   const mediaType = body.mediaType;
   const sourceMediaType = body.sourceMediaType || mediaType;
@@ -3884,6 +4023,16 @@ app.post("/api/admin/catalog/merge", requireAdmin, async (request, response, nex
       const source = titles.find((row) =>
         row.media_type === sourceMediaType && Number(row.tmdb_id) === sourceTmdbId);
       if (!source) return { error: "catalog_title_not_found" };
+      if (request.expectedSource &&
+          !isDeepStrictEqual(JSON.parse(source.record_json), request.expectedSource)) {
+        return { error: "catalog_merge_source_changed" };
+      }
+      if (!target && tmdbTargetRecord && request.expectedTarget &&
+          (normalizedCatalogTitle(tmdbTargetRecord.title) !== normalizedCatalogTitle(request.expectedTarget.title) ||
+           (request.expectedTarget.year && tmdbTargetRecord.year &&
+            request.expectedTarget.year !== tmdbTargetRecord.year))) {
+        return { error: "catalog_merge_target_changed" };
+      }
       if (!target && tmdbTargetRecord) {
         const addedAt = new Date().toISOString();
         const insert = db.driver === "mysql"
@@ -3908,6 +4057,12 @@ app.post("/api/admin/catalog/merge", requireAdmin, async (request, response, nex
       let targetRecord = normalizeCatalogRecord(
         JSON.parse(target.record_json), targetMediaType, targetTmdbId
       );
+      if (request.expectedTarget &&
+          (normalizedCatalogTitle(targetRecord.title) !== normalizedCatalogTitle(request.expectedTarget.title) ||
+           (request.expectedTarget.year && targetRecord.year &&
+            request.expectedTarget.year !== targetRecord.year))) {
+        return { error: "catalog_merge_target_changed" };
+      }
       const sourceRecord = normalizeCatalogRecord(
         JSON.parse(source.record_json), sourceMediaType, sourceTmdbId
       );
@@ -4189,6 +4344,18 @@ app.post("/api/admin/catalog/merge", requireAdmin, async (request, response, nex
         message: "A megmaradó adatlapnak poszterrel vagy háttérképpel kell rendelkeznie."
       });
     }
+    if (result.error === "catalog_merge_source_changed") {
+      return response.status(409).json({
+        code: result.error,
+        message: "A forrásadatlap a keresés óta megváltozott; az összevonás kimaradt."
+      });
+    }
+    if (result.error === "catalog_merge_target_changed") {
+      return response.status(409).json({
+        code: result.error,
+        message: "A céladatlap a keresés óta megváltozott; az összevonás kimaradt."
+      });
+    }
     if (result.error === "invalid_catalog_series_merge") {
       return response.status(400).json({
         code: result.error,
@@ -4215,6 +4382,158 @@ app.post("/api/admin/catalog/merge", requireAdmin, async (request, response, nex
   } catch (error) {
     next(error);
   }
+}
+
+app.post("/api/admin/catalog/merge", requireAdmin, mergeCatalogTitle);
+
+let catalogMergeJob = null;
+
+async function invokeCatalogHandler(handler, request) {
+  let status = 200;
+  let body;
+  const response = {
+    set() { return this; },
+    status(value) { status = value; return this; },
+    json(value) { body = value; return this; }
+  };
+  await handler(request, response, (error) => { throw error; });
+  if (status >= 400) throw new Error(body?.message || `HTTP ${status}`);
+  if (body === undefined) throw new Error("Az összevonási művelet nem adott választ.");
+  return body;
+}
+
+async function catalogMergeRequest(pathname) {
+  const url = new URL(pathname, "http://localhost");
+  if (url.pathname === "/search") {
+    return invokeCatalogHandler(searchCatalog, {
+      query: Object.fromEntries(url.searchParams)
+    });
+  }
+  const season = url.pathname.match(/^\/details\/tv\/(\d+)\/seasons\/(\d+)$/);
+  if (season) {
+    return invokeCatalogHandler(getSeasonDetails, {
+      params: { tmdbId: season[1], seasonNumber: season[2] }
+    });
+  }
+  const details = url.pathname.match(/^\/details\/tv\/(\d+)$/);
+  if (details) {
+    return invokeCatalogHandler(getTitleDetails, {
+      params: { mediaType: "tv", tmdbId: details[1] }
+    });
+  }
+  throw new Error("Ismeretlen összevonási kérés.");
+}
+
+function logCatalogMergeJob(job, event, details = {}) {
+  const entry = { sequence: ++job.eventSequence, time: new Date().toISOString(), event, ...details };
+  job.events.push(entry);
+  if (job.events.length > 100) job.events.shift();
+  logServerEvent(event === "failed" || event === "merge_failed" ? "warn" : "info",
+    `catalog_auto_merge_${event}`, { jobId: job.id, ...details });
+}
+
+async function runCatalogMergeJob(job, actor) {
+  try {
+    logCatalogMergeJob(job, "started", { actorId: actor.id });
+    const rows = await db.all("SELECT record_json FROM catalog_titles ORDER BY added_at DESC");
+    const titles = rows.map((row) => JSON.parse(row.record_json));
+    const { planCatalogMerges } = createCatalogMergeTools(catalogMergeRequest);
+    const { plan, skipped, total } = await planCatalogMerges(titles, (progress) => {
+      if (progress.stage === "search") {
+        job.current = progress.current;
+        job.total = progress.total;
+      }
+      logCatalogMergeJob(job, progress.stage, progress);
+    });
+    job.total = total;
+    job.skipped = skipped.length;
+    job.skippedExamples = skipped.slice(0, 10);
+    job.planned = plan.length;
+    job.phase = "merging";
+    job.current = 0;
+    logCatalogMergeJob(job, "plan_ready", {
+      total, planned: plan.length, skipped: skipped.length
+    });
+    for (const [index, item] of plan.entries()) {
+      const { source, target, episode, episodeTitle } = item;
+      job.current = index + 1;
+      logCatalogMergeJob(job, "merging", {
+        current: job.current, total: plan.length, source: source.title, target: target.title
+      });
+      try {
+        const result = await invokeCatalogHandler(mergeCatalogTitle, {
+          user: actor,
+          expectedSource: source,
+          expectedTarget: target,
+          body: {
+            mediaType: target.mediaType,
+            sourceMediaType: source.mediaType,
+            targetMediaType: target.mediaType,
+            targetTmdbId: target.tmdbId,
+            sourceTmdbId: source.tmdbId,
+            seasonNumber: episode?.seasonNumber,
+            episodeNumber: episode?.episodeNumber,
+            episodeTitle: episodeTitle || undefined
+          }
+        });
+        job.merged++;
+        job.mappings.push({ sourceKey: source.key, title: result.title });
+        logCatalogMergeJob(job, "merged", {
+          source: source.title, target: result.title.title, counts: result.counts
+        });
+      } catch (error) {
+        const message = safeLogErrorMessage(error);
+        job.failed++;
+        if (job.failureExamples.length < 10) job.failureExamples.push({ title: source.title, message });
+        logCatalogMergeJob(job, "merge_failed", { source: source.title, message });
+      }
+    }
+    job.phase = "completed";
+    job.finishedAt = new Date().toISOString();
+    logCatalogMergeJob(job, "completed", {
+      merged: job.merged, skipped: job.skipped, failed: job.failed
+    });
+    await recordAdminAudit(actor, "catalog.auto_merge", job.id,
+      `${job.merged} összevonva, ${job.skipped} kihagyva, ${job.failed} sikertelen`);
+  } catch (error) {
+    job.phase = "failed";
+    job.finishedAt = new Date().toISOString();
+    job.error = safeLogErrorMessage(error);
+    logCatalogMergeJob(job, "failed", { message: job.error });
+  }
+}
+
+app.get("/api/admin/catalog/merge/auto", requireAdmin, (request, response) => {
+  response.set("Cache-Control", "no-store");
+  response.json({ job: catalogMergeJob });
+});
+
+app.post("/api/admin/catalog/merge/auto", requireAdmin, (request, response) => {
+  if (catalogMergeJob && ["searching", "merging"].includes(catalogMergeJob.phase)) {
+    return response.status(409).json({
+      code: "catalog_merge_in_progress",
+      message: "Már fut egy automatikus összevonás."
+    });
+  }
+  catalogMergeJob = {
+    id: crypto.randomUUID(),
+    phase: "searching",
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    current: 0,
+    total: 0,
+    planned: 0,
+    merged: 0,
+    skipped: 0,
+    failed: 0,
+    skippedExamples: [],
+    failureExamples: [],
+    mappings: [],
+    eventSequence: 0,
+    events: []
+  };
+  void runCatalogMergeJob(catalogMergeJob, request.user);
+  response.status(202).json({ job: catalogMergeJob });
 });
 
 app.post("/api/admin/catalog/custom", requireAdmin, async (request, response) => {
@@ -4414,6 +4733,12 @@ app.post("/api/admin/video-links", requireAdmin, async (request, response, next)
   const seasonNumber = hasSeason ? Number(body.seasonNumber) : null;
   const episodeNumber = hasEpisode ? Number(body.episodeNumber) : null;
   const source = parseVideoSource(body.url);
+  if (source && isSameOriginSource(request, source.url) && new URL(source.url).pathname === "/player") {
+    return response.status(400).json({
+      code: "local_video_attach_required",
+      message: "A saját videót a Saját videók részben add hozzá az adatlaphoz."
+    });
+  }
   if (!["movie", "tv"].includes(mediaType) || !Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
       !title || title.length > 300 || label.length > 100 || !source || hasSeason !== hasEpisode ||
       (hasSeason && (mediaType !== "tv" || !Number.isSafeInteger(seasonNumber) || seasonNumber < 0 ||
@@ -4466,6 +4791,12 @@ app.patch("/api/admin/video-links/:id", requireAdmin, async (request, response, 
     ? body.label.trim()
     : inferVideoSourceLabel(body.url);
   const adblockMode = normalizeAdblockMode(body.adblockMode, body.url);
+  if (source && isSameOriginSource(request, source.url) && new URL(source.url).pathname === "/player") {
+    return response.status(400).json({
+      code: "local_video_attach_required",
+      message: "A saját videót a Saját videók részben add hozzá az adatlaphoz."
+    });
+  }
   if (!Number.isSafeInteger(id) || id < 1 || !source || label.length > 100) {
     return response.status(400).json({ code: "invalid_video_link", message: "Adj meg egy érvényes HTTPS-linket és legfeljebb 100 karakteres nevet." });
   }
@@ -4662,7 +4993,7 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
 }
 
 db.initialize().then(initializeAdmin).then(() => {
-  app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, () => {
     logServerEvent("info", "server_started", {
       host: HOST,
       port: PORT,
@@ -4672,6 +5003,7 @@ db.initialize().then(initializeAdmin).then(() => {
       publicBaseUrlConfigured: Boolean(PUBLIC_BASE_URL)
     });
   });
+  server.requestTimeout = 24 * 60 * 60 * 1000;
 }).catch((error) => {
   logServerEvent("error", "server_initialization_failed", {
     errorCode: error.code || "initialization_error",

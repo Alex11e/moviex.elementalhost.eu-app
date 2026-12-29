@@ -15,15 +15,26 @@ let saved = new Map();
 const SETTINGS_KEY = "moviex-settings";
 const HISTORY_KEY = "moviex-history";
 const CONNECT_DEVICE_KEY = "moviex-connect-device";
+const FILTER_PRESETS_KEY = "moviex-filter-presets";
+const MAX_FILTER_PRESETS = 10;
 const themes = ["#c5f36b", "#62d8ff", "#ff8bc7", "#b79aff", "#ffad66"];
+const tasteGenres = [
+  "Akció", "Animáció", "Bűnügyi", "Családi", "Dokumentum", "Dráma", "Fantasy",
+  "Gyerek", "Háborús", "Horror", "Kaland", "Rejtély", "Romantikus", "Sci-fi",
+  "Thriller", "Történelmi", "TV-film", "Vígjáték", "Western", "Zene"
+];
 const settings = {
   autoplay: true,
   searchAsYouType: true,
   reduceMotion: true,
   highContrast: false,
   theme: "#c5f36b",
+  favoriteGenres: [],
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")
 };
+settings.favoriteGenres = Array.isArray(settings.favoriteGenres)
+  ? [...new Set(settings.favoriteGenres.filter((genre) => tasteGenres.includes(genre)))]
+  : [];
 const tvPlatform = window.moviexTvPlatform?.detect(navigator) || {
   isTv: false,
   isGoogleTv: false,
@@ -43,6 +54,7 @@ if (!themes.includes(settings.theme)) settings.theme = "#c5f36b";
 let historyItems = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]")
   .filter((item) => item && typeof item.key === "string" && typeof item.title === "string")
   .slice(0, 30);
+let filterPresets = loadFilterPresets();
 
 for (const item of JSON.parse(localStorage.getItem("moviex-guest-saved") || "[]")) {
   if (item && typeof item === "object" && item.key && item.title) guestSaved.set(item.key, item);
@@ -53,10 +65,14 @@ let homeData = { trending: [], movies: [], series: [], added: [], community: [] 
 let searchResults = null;
 let view = "discover";
 let genre = "all";
+let mood = "all";
+let pickerLastKey = "";
 let query = "";
 let loading = false;
 let homeLoaded = false;
 let currentUser = null;
+let startupAccountState = null;
+let pendingPlaybackAction = null;
 let watchProgress = new Map();
 let watchedEpisodes = new Set();
 let authMode = "login";
@@ -102,6 +118,12 @@ let tvDevicePollTimer = null;
 let tvDevicePollBusy = false;
 let tvPairRequestedAfterLogin = false;
 const artworkRequests = new Map();
+const prefetchedDetailKeys = new Set();
+let detailPrefetchTimer = null;
+let detailPrefetchKey = "";
+let myReviews = [];
+let myReviewsLoading = false;
+let myReviewsError = null;
 let artworkObserver;
 const requestStatusLabels = {
   pending: "Függőben",
@@ -185,6 +207,21 @@ function saveSettings() {
   document.querySelectorAll("[data-theme]").forEach((button) => {
     button.classList.toggle("is-selected", button.dataset.theme === settings.theme);
   });
+  renderTasteGenres();
+}
+
+function renderTasteGenres() {
+  const selected = new Set(settings.favoriteGenres || []);
+  document.querySelectorAll("[data-taste-genre]").forEach((button) => {
+    const active = selected.has(button.dataset.tasteGenre);
+    button.classList.toggle("is-selected", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  const summary = document.querySelector("#taste-summary");
+  if (!summary) return;
+  summary.textContent = selected.size
+    ? `${selected.size} kedvenc műfaj kiválasztva — az ajánlások, a „Ma estére” választó és az egyezési százalék ezt is figyelembe veszi.`
+    : "Válassz műfajokat, hogy az ajánlások és az egyezési százalék jobban illeszkedjenek az ízlésedhez.";
 }
 
 function openSettingsDialog(tab = "playback") {
@@ -429,28 +466,27 @@ function observeCatalogRows() {
   });
 }
 
+function getPublicApiCacheTtl(path) {
+  if (path === "/public-config") return 5 * 60 * 1000;
+  if (path === "/public-maintenance") return 30 * 1000;
+  if (path === "/home") return 30 * 1000;
+  if (path === "/community/top") return 60 * 1000;
+  if (path.startsWith("/catalog?")) return 60 * 1000;
+  if (path.startsWith("/search?")) return 30 * 1000;
+  if (path.startsWith("/artwork/")) return 10 * 60 * 1000;
+  if (path.startsWith("/details/")) return 5 * 60 * 1000;
+  return 0;
+}
+
 async function requestApi(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
-  if (method === "GET" && ["/public-config", "/public-maintenance"].includes(path) &&
-      typeof window.moviexRequestJson === "function") {
-    return window.moviexRequestJson(`${API_BASE}${path}`, {
-      cacheTtlMs: path === "/public-config" ? 5 * 60 * 1000 : 30 * 1000
-    });
+  const cacheTtlMs = method === "GET" ? getPublicApiCacheTtl(path) : 0;
+  if (cacheTtlMs && typeof window.moviexRequestJson === "function" && !options.headers) {
+    return window.moviexRequestJson(`${API_BASE}${path}`, { cacheTtlMs });
   }
   if (method === "GET") {
     requestApi.inflight ||= new Map();
     if (requestApi.inflight.has(path)) return requestApi.inflight.get(path);
-  }
-  const cacheable = method === "GET" && ["/public-config", "/public-maintenance"].includes(path);
-  if (cacheable) {
-    const cacheKey = `moviex-api:${path}`;
-    const cached = sessionStorage.getItem(cacheKey);
-    if (cached) {
-      try {
-        const entry = JSON.parse(cached);
-        if (entry.expiresAt > Date.now()) return entry.value;
-      } catch {}
-    }
   }
   const inflight = (async () => {
     const response = await fetch(`${API_BASE}${path}`, { credentials: "same-origin", ...options });
@@ -463,21 +499,11 @@ async function requestApi(path, options = {}) {
     return body;
   })();
   if (method === "GET") requestApi.inflight.set(path, inflight);
-  let body;
   try {
-    body = await inflight;
+    return await inflight;
   } finally {
     if (method === "GET") requestApi.inflight.delete(path);
   }
-  if (method === "GET" && ["/public-config", "/public-maintenance"].includes(path)) {
-    try {
-      sessionStorage.setItem(`moviex-api:${path}`, JSON.stringify({
-        expiresAt: Date.now() + 5 * 60 * 1000,
-        value: body
-      }));
-    } catch {}
-  }
-  return body;
 }
 
 function getVisibleFilms() {
@@ -505,6 +531,9 @@ function getVisibleFilms() {
   if (view === "saved" && genre !== "all") {
     items = items.filter((item) => item.genres.includes(genre));
   }
+  if (mood !== "all") {
+    items = items.filter((item) => window.moviexRecommendations?.matchesMood(item, mood) ?? true);
+  }
   const statusFilter = document.querySelector("#watchlist-filter").value;
   if (view === "saved" && statusFilter !== "all") {
     items = items.filter((item) => (item.listStatus || "want-to-watch") === statusFilter);
@@ -521,7 +550,12 @@ function getVisibleFilms() {
   }
   items = [...items];
   const sortBy = document.querySelector("#catalog-sort").value;
-  if (sortBy === "title") {
+  if (sortBy === "match") {
+    const preferences = getUserGenrePreferences();
+    items.sort((a, b) =>
+      calculateMatchPercentage(b, preferences) - calculateMatchPercentage(a, preferences) ||
+      (Number.parseFloat(b.rating) || 0) - (Number.parseFloat(a.rating) || 0));
+  } else if (sortBy === "title") {
     items.sort((a, b) => a.title.localeCompare(b.title, "hu"));
   } else if (sortBy === "rating") {
     items.sort((a, b) => (Number.parseFloat(b.rating) || 0) - (Number.parseFloat(a.rating) || 0));
@@ -529,6 +563,345 @@ function getVisibleFilms() {
     items.sort((a, b) => (b.year || "").localeCompare(a.year || ""));
   }
   return items;
+}
+
+function hasActiveFilterState() {
+  return Boolean(query) || genre !== "all" || mood !== "all" || view !== "discover" ||
+    document.querySelector("#catalog-type-filter").value !== "all" ||
+    Number(document.querySelector("#catalog-rating-filter").value) > 0 ||
+    document.querySelector("#catalog-year-filter").value !== "all" ||
+    document.querySelector("#catalog-sort").value !== "recent";
+}
+
+function getActiveFilterEntries() {
+  const entries = [];
+  if (query) entries.push({ id: "query", label: `Keresés: „${query}”` });
+  if (genre !== "all") entries.push({ id: "genre", label: `Műfaj: ${genre}` });
+  if (mood !== "all") entries.push({ id: "mood", label: `Hangulat: ${getMoodLabel(mood)}` });
+  if (view === "saved") {
+    const watchlistFilter = document.querySelector("#watchlist-filter");
+    if (watchlistFilter && watchlistFilter.value !== "all") {
+      entries.push({
+        id: "watchlist",
+        label: `Lista állapota: ${watchlistFilter.selectedOptions[0]?.textContent || watchlistFilter.value}`
+      });
+    }
+  }
+  const typeFilter = document.querySelector("#catalog-type-filter");
+  if (typeFilter && typeFilter.value !== "all") {
+    entries.push({
+      id: "type",
+      label: `Típus: ${typeFilter.selectedOptions[0]?.textContent || typeFilter.value}`
+    });
+  }
+  const ratingFilter = document.querySelector("#catalog-rating-filter");
+  if (ratingFilter && Number(ratingFilter.value) > 0) {
+    entries.push({ id: "rating", label: `Min. értékelés: ${ratingFilter.value} pont` });
+  }
+  const yearFilter = document.querySelector("#catalog-year-filter");
+  if (yearFilter && yearFilter.value !== "all") {
+    entries.push({
+      id: "year",
+      label: `Év: ${yearFilter.selectedOptions[0]?.textContent || yearFilter.value}`
+    });
+  }
+  const sortFilter = document.querySelector("#catalog-sort");
+  if (sortFilter && sortFilter.value !== "recent") {
+    entries.push({
+      id: "sort",
+      label: `Rendezés: ${sortFilter.selectedOptions[0]?.textContent || sortFilter.value}`
+    });
+  }
+  return entries;
+}
+
+function renderActiveFilters() {
+  const container = document.querySelector("#active-filters");
+  if (!container) return;
+  const entries = getActiveFilterEntries();
+  container.hidden = entries.length === 0;
+  if (!entries.length) {
+    container.replaceChildren();
+    return;
+  }
+  container.innerHTML = `<span class="active-filters-label">Aktív szűrők</span>${
+    entries.map((entry) => `<button type="button" class="active-filter-chip" data-clear-filter="${escapeHtml(entry.id)}" aria-label="${escapeHtml(entry.label)} törlése">${escapeHtml(entry.label)} <span aria-hidden="true">×</span></button>`).join("")
+  }<button type="button" class="active-filter-clear" data-clear-all-filters>Összes törlése</button><button type="button" class="copy-filter-link" data-copy-filter-link>🔗 Link másolása</button><button type="button" class="save-filter-preset" data-save-filter-preset>＋ Szűrő mentése</button>`;
+}
+
+function clearSingleFilter(filterId) {
+  if (filterId === "query") {
+    query = "";
+    searchInput.value = "";
+    searchSequence++;
+    searchResults = null;
+    searchPage = 1;
+    searchTotalPages = 1;
+    searchTotalResults = 0;
+    loading = false;
+    loadingMore = false;
+    loadMoreError = null;
+    clearTimeout(searchTimer);
+    if (searchRecent) searchRecent.hidden = true;
+  } else if (filterId === "genre") {
+    genre = "all";
+  } else if (filterId === "mood") {
+    mood = "all";
+  } else if (filterId === "watchlist") {
+    document.querySelector("#watchlist-filter").value = "all";
+  } else if (filterId === "type") {
+    document.querySelector("#catalog-type-filter").value = "all";
+  } else if (filterId === "rating") {
+    document.querySelector("#catalog-rating-filter").value = "0";
+  } else if (filterId === "year") {
+    document.querySelector("#catalog-year-filter").value = "all";
+  } else if (filterId === "sort") {
+    document.querySelector("#catalog-sort").value = "recent";
+  } else {
+    return;
+  }
+  if (!homeLoaded) {
+    loadHome();
+    return;
+  }
+  apiError = null;
+  render();
+}
+
+function resetFiltersAndSearch({ focusSearch = false } = {}) {
+  genre = "all";
+  mood = "all";
+  query = "";
+  view = "discover";
+  searchInput.value = "";
+  document.querySelector("#watchlist-filter").value = "all";
+  document.querySelector("#catalog-type-filter").value = "all";
+  document.querySelector("#catalog-rating-filter").value = "0";
+  document.querySelector("#catalog-sort").value = "recent";
+  document.querySelector("#catalog-year-filter").value = "all";
+  searchResults = null;
+  searchPage = 1;
+  searchTotalPages = 1;
+  searchTotalResults = 0;
+  searchSequence++;
+  loadingMore = false;
+  loadMoreError = null;
+  clearTimeout(searchTimer);
+  if (searchRecent) searchRecent.hidden = true;
+  if (!homeLoaded) {
+    loadHome();
+  } else {
+    apiError = null;
+    render();
+  }
+  if (focusSearch) searchInput.focus();
+}
+
+function loadFilterPresets() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(FILTER_PRESETS_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((preset) => preset && typeof preset.id === "string" && typeof preset.name === "string" &&
+        preset.filters && typeof preset.filters === "object")
+      .slice(0, MAX_FILTER_PRESETS)
+      .map((preset) => ({
+        id: preset.id.slice(0, 60),
+        name: preset.name.trim().slice(0, 40),
+        filters: preset.filters
+      }))
+      .filter((preset) => preset.name);
+  } catch {
+    return [];
+  }
+}
+
+function persistFilterPresets() {
+  try {
+    localStorage.setItem(FILTER_PRESETS_KEY, JSON.stringify(filterPresets));
+  } catch {
+    showToast("A mentett szűrőket most nem sikerült eltárolni.");
+  }
+}
+
+function captureCurrentFilters() {
+  return {
+    view,
+    genre,
+    mood,
+    query: query.slice(0, 100),
+    watchlist: document.querySelector("#watchlist-filter")?.value || "all",
+    type: document.querySelector("#catalog-type-filter")?.value || "all",
+    rating: document.querySelector("#catalog-rating-filter")?.value || "0",
+    year: document.querySelector("#catalog-year-filter")?.value || "all",
+    sort: document.querySelector("#catalog-sort")?.value || "recent"
+  };
+}
+
+function applyFilterState(filters = {}) {
+  const normalized = window.moviexCatalogFilter?.normalizeFilters
+    ? window.moviexCatalogFilter.normalizeFilters(filters)
+    : filters;
+  view = normalized.view || "discover";
+  genre = normalized.genre || "all";
+  mood = normalized.mood || "all";
+  query = typeof normalized.query === "string" ? normalized.query.slice(0, 100) : "";
+  searchInput.value = query;
+  document.querySelector("#watchlist-filter").value = normalized.watchlist || "all";
+  document.querySelector("#catalog-type-filter").value = normalized.type || "all";
+  document.querySelector("#catalog-rating-filter").value = String(normalized.rating || "0");
+  const yearSelect = document.querySelector("#catalog-year-filter");
+  const yearValue = String(normalized.year || "all");
+  if (yearValue !== "all" && ![...yearSelect.options].some((option) => option.value === yearValue)) {
+    const option = document.createElement("option");
+    option.value = yearValue;
+    option.textContent = yearValue;
+    yearSelect.append(option);
+  }
+  yearSelect.value = yearValue;
+  document.querySelector("#catalog-sort").value = normalized.sort || "recent";
+}
+
+function copyFilterLink() {
+  if (!hasActiveFilterState()) {
+    showToast("Nincs aktív szűrő, amit megoszthatnál.");
+    return Promise.resolve();
+  }
+  const queryString = window.moviexCatalogFilter?.buildFilterQuery
+    ? window.moviexCatalogFilter.buildFilterQuery(captureCurrentFilters())
+    : "";
+  const url = new URL(location.href);
+  url.search = queryString ? `?${queryString}` : "";
+  url.hash = "";
+  if (!navigator.clipboard?.writeText) {
+    showToast("A link másolása nem támogatott ebben a böngészőben.");
+    return Promise.resolve();
+  }
+  return navigator.clipboard.writeText(url.toString())
+    .then(() => showToast("A szűrt nézet linkje a vágólapra másolva."))
+    .catch(() => showToast("A link másolása nem támogatott ebben a böngészőben."));
+}
+
+function restoreFiltersFromUrl() {
+  const filters = window.moviexCatalogFilter?.parseFilterQuery?.(location.search);
+  if (!filters) return null;
+  applyFilterState(filters);
+  return filters;
+}
+
+function applyFilterPreset(presetId) {
+  const preset = filterPresets.find((item) => item.id === presetId);
+  if (!preset) return;
+  applyFilterState(preset.filters || {});
+  const normalizedQuery = query;
+  searchResults = null;
+  searchPage = 1;
+  searchTotalPages = 1;
+  searchTotalResults = 0;
+  searchSequence++;
+  loading = false;
+  loadingMore = false;
+  loadMoreError = null;
+  clearTimeout(searchTimer);
+  if (searchRecent) searchRecent.hidden = true;
+  const searchableView = ["discover", "movies", "series"].includes(view);
+  if (query && searchableView) {
+    if (!homeLoaded) {
+      loadHome().then(() => {
+        if (query === normalizedQuery) searchTitles(query, ++searchSequence);
+      });
+    } else {
+      searchTitles(query, ++searchSequence);
+    }
+  } else if (!homeLoaded) {
+    loadHome();
+  } else {
+    apiError = null;
+    render();
+  }
+  showToast(`„${preset.name}” szűrő betöltve.`);
+}
+
+function renderFilterPresets() {
+  const container = document.querySelector("#filter-presets");
+  if (!container) return;
+  container.hidden = filterPresets.length === 0;
+  if (!filterPresets.length) {
+    container.replaceChildren();
+    return;
+  }
+  container.innerHTML = `<span class="filter-presets-label">Mentett szűrők</span>${
+    filterPresets.map((preset) => `<span class="filter-preset-item">
+      <button type="button" class="filter-preset-chip" data-apply-preset="${escapeHtml(preset.id)}">${escapeHtml(preset.name)}</button>
+      <button type="button" class="filter-preset-remove" data-delete-preset="${escapeHtml(preset.id)}" aria-label="${escapeHtml(preset.name)} szűrő törlése">×</button>
+    </span>`).join("")
+  }<button type="button" class="filter-preset-clear" data-clear-presets>Összes törlése</button>`;
+}
+
+function openFilterPresetDialog() {
+  if (!hasActiveFilterState()) {
+    showToast("Nincs aktív szűrő, amit menthetnél.");
+    return;
+  }
+  const dialogElement = document.querySelector("#filter-preset-dialog");
+  const input = document.querySelector("#filter-preset-name");
+  if (!dialogElement || !input) return;
+  const suggestion = query
+    ? `Keresés: ${query}`
+    : mood !== "all"
+      ? getMoodLabel(mood)
+      : genre !== "all"
+        ? `${genre} válogatás`
+        : view === "movies" ? "Csak filmek"
+          : view === "series" ? "Csak sorozatok"
+            : view === "saved" ? "Saját listám" : "Mentett szűrő";
+  input.value = suggestion.slice(0, 40);
+  if (!dialogElement.open) dialogElement.showModal();
+  input.focus();
+  input.select();
+}
+
+function saveFilterPresetFromForm() {
+  const input = document.querySelector("#filter-preset-name");
+  const name = (input?.value || "").trim().slice(0, 40);
+  if (!name) {
+    input?.reportValidity?.();
+    return;
+  }
+  const filters = captureCurrentFilters();
+  const existing = filterPresets.find((item) =>
+    item.name.toLocaleLowerCase("hu") === name.toLocaleLowerCase("hu"));
+  if (existing) {
+    existing.filters = filters;
+  } else {
+    filterPresets.unshift({
+      id: `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      filters
+    });
+  }
+  filterPresets = filterPresets.slice(0, MAX_FILTER_PRESETS);
+  persistFilterPresets();
+  document.querySelector("#filter-preset-dialog")?.close();
+  renderFilterPresets();
+  showToast(existing ? `„${name}” szűrő frissítve.` : `„${name}” szűrő elmentve.`);
+}
+
+function deleteFilterPreset(presetId) {
+  const before = filterPresets.length;
+  filterPresets = filterPresets.filter((item) => item.id !== presetId);
+  if (filterPresets.length === before) return;
+  persistFilterPresets();
+  renderFilterPresets();
+  showToast("A mentett szűrő törölve.");
+}
+
+function clearFilterPresets() {
+  if (!filterPresets.length) return;
+  filterPresets = [];
+  persistFilterPresets();
+  renderFilterPresets();
+  showToast("Mentett szűrők törölve.");
 }
 
 function watchlistStatusControl(film) {
@@ -544,7 +917,8 @@ function watchlistStatusControl(film) {
   </label>`;
 }
 
-function cardMarkup(film) {
+function cardMarkup(film, options = {}) {
+  const rank = Number.isInteger(options.rank) && options.rank > 0 ? options.rank : 0;
   const isSaved = saved.has(film.key);
   const progress = watchProgress.get(watchProgressKey(film.mediaType, film.tmdbId));
   const episodeAlreadyWatched = progress?.mediaType === "tv" &&
@@ -558,13 +932,16 @@ function cardMarkup(film) {
   const artworkAttributes = film.isCustom ? ""
     : `data-artwork-key="${escapeHtml(film.key)}" data-artwork-type="${escapeHtml(film.mediaType)}" data-artwork-id="${escapeHtml(film.tmdbId)}"`;
   const genres = film.genres.map(escapeHtml).join(" · ") || film.type;
-  return `<article class="poster-card">
-    <button class="card-open" data-card-open="${escapeHtml(film.key)}" aria-label="${escapeHtml(`${film.title}, ${film.year || "év nélkül"}, ${film.type}, ${film.rating} pont`)}">
+  const rankMarkup = rank ? `<span class="card-rank" aria-hidden="true">${rank}</span>` : "";
+  const rankLabel = rank ? `${rank}. helyezés, ` : "";
+  return `<article class="poster-card${rank ? " has-rank" : ""}">
+    <button class="card-open" data-card-open="${escapeHtml(film.key)}" aria-label="${escapeHtml(`${rankLabel}${film.title}, ${film.year || "év nélkül"}, ${film.type}, ${film.rating} pont`)}">
       <div class="poster-art${poster ? "" : " is-placeholder"}" ${artworkAttributes}>
         ${image}
         <span class="poster-placeholder-logo" aria-hidden="true"${poster ? " hidden" : ""}>M</span>
         <span class="poster-type">${escapeHtml(film.type.toLocaleUpperCase("hu"))}</span>
         <span class="poster-title-art">${escapeHtml(film.title)}</span>
+        ${rankMarkup}
       </div>
       <span class="poster-info"><span class="poster-name">${escapeHtml(film.title)}</span><span class="poster-meta"><span>${escapeHtml(film.year || "—")}</span><span>${escapeHtml(genres)}</span><span class="poster-rating">★ ${escapeHtml(film.rating)}</span></span></span>
     </button>
@@ -574,34 +951,425 @@ function cardMarkup(film) {
   </article>`;
 }
 
+function getUserGenrePreferences() {
+  if (!window.moviexRecommendations) return new Map();
+  return window.moviexRecommendations.buildGenrePreferences({
+    saved: [...saved.values()],
+    history: historyItems,
+    progress: [...watchProgress.values()].map((item) => item.record).filter(Boolean),
+    favoriteGenres: settings.favoriteGenres || []
+  });
+}
+
+function calculateMatchPercentage(film, preferences = getUserGenrePreferences()) {
+  if (!window.moviexRecommendations) return 0;
+  return window.moviexRecommendations.calculateMatchPercentage(film, preferences);
+}
+
+function getSimilarTitles(film, limit = 8) {
+  if (!window.moviexRecommendations) return [];
+  return window.moviexRecommendations.getSimilarTitles(film, allHomeFilms(), limit);
+}
+
+function renderDialogMatch(film) {
+  const element = document.querySelector("#dialog-match");
+  if (!element) return;
+  if (!film || !window.moviexRecommendations) {
+    element.hidden = true;
+    return;
+  }
+  const preferences = getUserGenrePreferences();
+  const percentage = calculateMatchPercentage(film, preferences);
+  const favoriteGenre = (film.genres || []).find((genre) =>
+    preferences.has(window.moviexRecommendations.normalizeGenre(genre)));
+  element.textContent = `${percentage}% egyezés${favoriteGenre ? ` · kedvenc műfaj: ${favoriteGenre}` : ""}`;
+  element.hidden = false;
+}
+
+function renderSimilarTitles(film) {
+  const section = document.querySelector("#dialog-similar");
+  const list = document.querySelector("#dialog-similar-list");
+  if (!section || !list) return;
+  list.replaceChildren();
+  if (!film) {
+    section.hidden = true;
+    return;
+  }
+  const similar = getSimilarTitles(film);
+  if (!similar.length) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  for (const item of similar) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "similar-card";
+    button.dataset.cardOpen = item.key;
+    button.setAttribute("aria-label", `${item.title}, ${item.year || "év nélkül"}, ${item.type}, ${item.rating} pont`);
+    const artwork = document.createElement("span");
+    artwork.className = "similar-art";
+    const poster = posterUrl(item.posterPath, "w342") || posterUrl(item.backdropPath, "w342");
+    if (poster) {
+      const image = document.createElement("img");
+      image.src = poster;
+      image.alt = "";
+      image.loading = "lazy";
+      image.decoding = "async";
+      artwork.append(image);
+    } else {
+      artwork.classList.add("is-placeholder");
+      artwork.textContent = "M";
+    }
+    const name = document.createElement("strong");
+    name.textContent = item.title;
+    const meta = document.createElement("span");
+    meta.className = "similar-meta";
+    meta.textContent = `${item.year || "—"} · ★ ${item.rating}`;
+    button.append(artwork, name, meta);
+    list.append(button);
+  }
+}
+
+function renderDialogCredits(credits = {}) {
+  const section = document.querySelector("#dialog-cast");
+  const list = document.querySelector("#dialog-cast-list");
+  if (!section || !list) return;
+  list.replaceChildren();
+  const crew = Array.isArray(credits.crew) ? credits.crew : [];
+  const cast = Array.isArray(credits.cast) ? credits.cast : [];
+  const people = [
+    ...crew.map((person) => ({ ...person, meta: person.role || "Alkotó" })),
+    ...cast.map((person) => ({ ...person, meta: person.character || "Szereplő" }))
+  ].filter((person) => person && typeof person.name === "string" && person.name.trim());
+  if (!people.length) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  for (const person of people) {
+    const card = document.createElement("div");
+    card.className = "cast-card";
+    const avatar = document.createElement("span");
+    avatar.className = "cast-avatar";
+    const profile = posterUrl(person.profilePath, "w185");
+    if (profile) {
+      const image = document.createElement("img");
+      image.src = profile;
+      image.alt = "";
+      image.loading = "lazy";
+      image.decoding = "async";
+      avatar.append(image);
+    } else {
+      avatar.textContent = person.name.trim().charAt(0).toLocaleUpperCase("hu");
+    }
+    const name = document.createElement("strong");
+    name.textContent = person.name.trim();
+    const meta = document.createElement("span");
+    meta.textContent = person.meta;
+    card.append(avatar, name, meta);
+    list.append(card);
+  }
+}
+
+function renderDialogProviders(providers) {
+  const section = document.querySelector("#dialog-providers");
+  const list = document.querySelector("#dialog-provider-list");
+  const link = document.querySelector("#dialog-provider-link");
+  const note = document.querySelector("#dialog-provider-note");
+  if (!section || !list) return;
+  list.replaceChildren();
+  if (link) {
+    link.hidden = true;
+    link.removeAttribute("href");
+  }
+  if (note) note.textContent = "";
+  if (!providers || typeof providers !== "object") {
+    section.hidden = true;
+    return;
+  }
+  const groups = [
+    ["flatrate", "Előfizetéssel"],
+    ["free", "Ingyenesen"],
+    ["ads", "Reklámokkal"],
+    ["rent", "Kölcsönzésre"],
+    ["buy", "Megvásárlásra"]
+  ];
+  for (const [key, label] of groups) {
+    const items = Array.isArray(providers[key]) ? providers[key] : [];
+    if (!items.length) continue;
+    const row = document.createElement("div");
+    row.className = "provider-group";
+    const title = document.createElement("span");
+    title.className = "provider-group-label";
+    title.textContent = label;
+    const chips = document.createElement("div");
+    chips.className = "provider-chips";
+    for (const provider of items) {
+      if (!provider || typeof provider.name !== "string" || !provider.name.trim()) continue;
+      const chip = document.createElement("span");
+      chip.className = "provider-chip";
+      const logo = posterUrl(provider.logoPath, "w92");
+      if (logo) {
+        const image = document.createElement("img");
+        image.className = "provider-logo";
+        image.src = logo;
+        image.alt = "";
+        image.loading = "lazy";
+        image.decoding = "async";
+        chip.append(image);
+      }
+      const name = document.createElement("span");
+      name.textContent = provider.name.trim();
+      chip.append(name);
+      chips.append(chip);
+    }
+    if (!chips.children.length) continue;
+    row.append(title, chips);
+    list.append(row);
+  }
+  if (!list.children.length) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  if (link && typeof providers.link === "string" &&
+      /^https:\/\/(?:www\.)?themoviedb\.org\//.test(providers.link)) {
+    link.href = providers.link;
+    link.hidden = false;
+  }
+  if (note) {
+    const region = typeof providers.region === "string" && /^[A-Z]{2}$/.test(providers.region)
+      ? providers.region : "nemzetközi";
+    note.textContent = `Az elérhetőség a(z) ${region} régióra vonatkozik, és idővel változhat. Adatok: TMDB / JustWatch.`;
+  }
+}
+
+function getMoodLabel(moodId) {
+  const moodDefinition = window.moviexRecommendations?.getMood(moodId);
+  return moodDefinition ? `${moodDefinition.icon} ${moodDefinition.label}` : "";
+}
+
+function getPickerCandidates({ type = "all", moodId = "all", minRating = 0, savedOnly = false, unseenOnly = false, excludeKey = "" } = {}) {
+  let items = savedOnly ? [...saved.values()] : allHomeFilms();
+  items = items.filter((film) => film?.key && film.key !== excludeKey);
+  if (unseenOnly) {
+    items = items.filter((film) => {
+      if (watchProgress.has(watchProgressKey(film.mediaType, film.tmdbId))) return false;
+      const savedEntry = saved.get(film.key);
+      return !savedEntry || savedEntry.listStatus !== "watched";
+    });
+  }
+  if (type === "movie" || type === "tv") {
+    items = items.filter((film) => film.mediaType === type);
+  }
+  if (moodId !== "all") {
+    items = items.filter((film) => window.moviexRecommendations?.matchesMood(film, moodId) ?? true);
+  }
+  if (Number(minRating) > 0) {
+    items = items.filter((film) => (Number.parseFloat(film.rating) || 0) >= Number(minRating));
+  }
+  return items;
+}
+
+function choosePickerCandidate(pool) {
+  if (!pool.length) return null;
+  const preferences = getUserGenrePreferences();
+  const ranked = [...pool].sort((left, right) =>
+    calculateMatchPercentage(right, preferences) - calculateMatchPercentage(left, preferences) ||
+    (Number.parseFloat(right.rating) || 0) - (Number.parseFloat(left.rating) || 0));
+  const shortlist = ranked.slice(0, Math.min(12, ranked.length));
+  return shortlist[Math.floor(Math.random() * shortlist.length)];
+}
+
+function renderMoviePick() {
+  const result = document.querySelector("#pick-result");
+  const submit = document.querySelector("#pick-submit");
+  if (!result) return;
+  const options = {
+    type: document.querySelector("#pick-type")?.value || "all",
+    moodId: document.querySelector("#pick-mood")?.value || "all",
+    minRating: Number(document.querySelector("#pick-rating")?.value || 0),
+    savedOnly: Boolean(document.querySelector("#pick-saved-only")?.checked),
+    unseenOnly: Boolean(document.querySelector("#pick-unseen")?.checked)
+  };
+  let candidates = getPickerCandidates({ ...options, excludeKey: pickerLastKey });
+  if (!candidates.length) candidates = getPickerCandidates(options);
+  if (!candidates.length) {
+    pickerLastKey = "";
+    result.hidden = false;
+    result.innerHTML = `<p class="pick-empty">${escapeHtml(
+      options.savedOnly && !saved.size
+        ? "A saját listád még üres. Ments el néhány címet, vagy vedd ki a „Csak a saját listámból” jelölőt."
+        : options.unseenOnly
+          ? "Ezekkel a feltételekkel nincs olyan cím, amit még nem láttál. Vedd ki a „Csak amit még nem láttam” jelölőt, vagy lazíts a szűrőkön."
+          : "Ezekkel a feltételekkel most nincs találat. Próbálj lazábban szűrni, vagy válassz másik hangulatot."
+    )}</p>`;
+    if (submit) submit.textContent = "🎲 Válassz nekem egyet";
+    return;
+  }
+  const chosen = choosePickerCandidate(candidates);
+  pickerLastKey = chosen.key;
+  const poster = posterUrl(chosen.posterPath, "w342") || posterUrl(chosen.backdropPath, "w342");
+  const match = calculateMatchPercentage(chosen);
+  const typeLabel = chosen.type || (chosen.mediaType === "tv" ? "Sorozat" : "Film");
+  const description = chosen.description || "Ehhez a címhez még nincs magyar leírás.";
+  const shortDescription = description.length > 190 ? `${description.slice(0, 187).trimEnd()}…` : description;
+  result.hidden = false;
+  result.innerHTML = `
+    <div class="pick-result-art${poster ? "" : " is-placeholder"}">
+      ${poster ? `<img src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async">` : '<span aria-hidden="true">M</span>'}
+    </div>
+    <div class="pick-result-copy">
+      <p class="eyebrow">${escapeHtml(typeLabel)} · ${escapeHtml(chosen.year || "—")} · ★ ${escapeHtml(chosen.rating)}</p>
+      <h3>${escapeHtml(chosen.title)}</h3>
+      <p class="pick-result-match">${match}% egyezés</p>
+      <p class="pick-result-description">${escapeHtml(shortDescription)}</p>
+      <button type="button" class="button button-primary" data-pick-details="${escapeHtml(chosen.key)}">Részletek</button>
+    </div>`;
+  if (submit) submit.textContent = "🎲 Új ötlet";
+}
+
+function openMoviePicker() {
+  const dialogElement = document.querySelector("#pick-dialog");
+  if (!dialogElement) return;
+  const moodSelect = document.querySelector("#pick-mood");
+  if (moodSelect && mood !== "all") moodSelect.value = mood;
+  if (!dialogElement.open) dialogElement.showModal();
+  renderMoviePick();
+}
+
+function prefetchFilmDetails(key) {
+  if (!key || prefetchedDetailKeys.has(key) || document.hidden) return;
+  const film = filmIndex.get(key) || saved.get(key);
+  if (!film) return;
+  prefetchedDetailKeys.add(key);
+  const load = () => {
+    void requestApi(`/details/${encodeURIComponent(film.mediaType)}/${encodeURIComponent(film.tmdbId)}`).catch(() => {});
+    if (currentUser) {
+      void requestApi(`/video-links/${encodeURIComponent(film.mediaType)}/${encodeURIComponent(film.tmdbId)}${film.mediaType === "tv" ? "?scope=title" : ""}`).catch(() => {});
+    }
+  };
+  if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(load, { timeout: 600 });
+  else setTimeout(load, 80);
+}
+
+function scheduleFilmDetailsPrefetch(key) {
+  if (!key || prefetchedDetailKeys.has(key)) return;
+  detailPrefetchKey = key;
+  clearTimeout(detailPrefetchTimer);
+  detailPrefetchTimer = setTimeout(() => {
+    if (detailPrefetchKey) prefetchFilmDetails(detailPrefetchKey);
+  }, 160);
+}
+
 function getPersonalizedRecommendations() {
-  const preferences = new Map();
+  const preferences = getUserGenrePreferences();
+  if (!preferences.size) return [];
   const seen = new Set();
   const sources = uniqueFilms([
     ...saved.values(),
     ...historyItems,
     ...[...watchProgress.values()].map((item) => item.record).filter(Boolean)
   ]);
-  for (const film of sources) {
-    seen.add(film.key);
-    for (const item of film.genres || []) {
-      const normalized = item.toLocaleLowerCase("hu");
-      preferences.set(normalized, (preferences.get(normalized) || 0) + 1);
-    }
-  }
-  if (!preferences.size) return [];
+  for (const film of sources) seen.add(film.key);
   return allHomeFilms()
     .filter((film) => !seen.has(film.key))
     .map((film) => ({
       film,
       score: (film.genres || []).reduce((total, item) =>
-        total + (preferences.get(item.toLocaleLowerCase("hu")) || 0), 0)
+        total + (preferences.get(String(item).toLocaleLowerCase("hu")) || 0), 0)
     }))
     .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score ||
       (Number.parseFloat(b.film.rating) || 0) - (Number.parseFloat(a.film.rating) || 0))
     .slice(0, 12)
     .map((item) => item.film);
+}
+
+function getLocalDateKey(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function getDailyPickFilm() {
+  if (!homeLoaded || !window.moviexRecommendations?.pickDailyTitle) return null;
+  const unseen = getUnseenRecommendations();
+  const personalized = getPersonalizedRecommendations();
+  const pool = unseen.length >= 3 ? unseen : personalized.length ? personalized : allHomeFilms();
+  if (!pool.length) return null;
+  return window.moviexRecommendations.pickDailyTitle(pool, `${getLocalDateKey()}:${pool.length}`);
+}
+
+function renderDailyPick() {
+  const section = document.querySelector("#daily-pick");
+  const card = document.querySelector("#daily-pick-card");
+  if (!section || !card) return;
+  const film = loading || hasActiveFilterState() ? null : getDailyPickFilm();
+  card.replaceChildren();
+  if (!film) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  const percentage = calculateMatchPercentage(film);
+  const poster = posterUrl(film.posterPath, "w500") || posterUrl(film.backdropPath, "w500");
+  const isSaved = saved.has(film.key);
+  const description = film.description || "Ehhez a címhez még nincs magyar leírás.";
+  const shortDescription = description.length > 180 ? `${description.slice(0, 177).trimEnd()}…` : description;
+  const genres = (film.genres || []).slice(0, 3).map(escapeHtml).join(" · ") || escapeHtml(film.type || "");
+  card.innerHTML = `
+    <div class="daily-pick-art${poster ? "" : " is-placeholder"}">
+      ${poster ? `<img src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async">` : '<span aria-hidden="true">M</span>'}
+    </div>
+    <div class="daily-pick-copy">
+      <p class="eyebrow">${escapeHtml(film.type || "Cím")} · ${escapeHtml(film.year || "—")} · ★ ${escapeHtml(film.rating)}</p>
+      <h3>${escapeHtml(film.title)}</h3>
+      <p class="daily-pick-meta">${percentage}% egyezés az ízléseddel</p>
+      <p class="daily-pick-genres">${genres}</p>
+      <p class="daily-pick-description">${escapeHtml(shortDescription)}</p>
+      <div class="daily-pick-actions">
+        <button type="button" class="button button-primary" data-details="${escapeHtml(film.key)}">Részletek</button>
+        <button type="button" class="button button-quiet" data-save="${escapeHtml(film.key)}">${isSaved ? "✓ Saját listámban" : "＋ Saját listámhoz"}</button>
+      </div>
+    </div>`;
+}
+
+function getUnseenRecommendations() {
+  if (!historyItems.length && !saved.size && !watchProgress.size) return [];
+  const seen = new Set(historyItems.map((item) => item.key));
+  for (const [key, item] of saved) {
+    if (item.listStatus === "watched") seen.add(key);
+  }
+  for (const item of watchProgress.values()) {
+    seen.add(item.record?.key || `${item.mediaType}:${item.tmdbId}`);
+  }
+  const preferences = getUserGenrePreferences();
+  const items = allHomeFilms()
+    .filter((film) => film?.key && !seen.has(film.key))
+    .map((film) => ({
+      film,
+      match: calculateMatchPercentage(film, preferences),
+      rating: Number.parseFloat(film.rating) || 0
+    }))
+    .filter((entry) => entry.match >= 60 || entry.rating >= 7.5)
+    .sort((left, right) => right.match - left.match || right.rating - left.rating)
+    .slice(0, 12)
+    .map((entry) => entry.film);
+  return items.length >= 3 ? items : [];
+}
+
+function getRewatchTitles() {
+  if (!window.moviexLibrary?.getWatchedTitles) return [];
+  return window.moviexLibrary.getWatchedTitles([...saved.values()], 12);
+}
+
+function getBecauseYouWatched() {
+  if (!window.moviexLibrary?.pickTasteAnchor || !window.moviexRecommendations?.getSimilarTitles) return null;
+  const anchor = window.moviexLibrary.pickTasteAnchor(historyItems, [...saved.values()]);
+  if (!anchor) return null;
+  const items = window.moviexRecommendations.getSimilarTitles(anchor, allHomeFilms(), 12)
+    .filter((film) => film.key !== anchor.key);
+  return items.length ? { anchor, items } : null;
 }
 
 function catalogPaginationMarkup(type) {
@@ -699,16 +1467,13 @@ function render() {
 
   const visibleFilms = getVisibleFilms();
   rememberFilms(visibleFilms);
-  const hasFilters = Boolean(query) || genre !== "all" || view !== "discover" ||
-    document.querySelector("#catalog-type-filter").value !== "all" ||
-    Number(document.querySelector("#catalog-rating-filter").value) > 0 ||
-    document.querySelector("#catalog-year-filter").value !== "all" ||
-    document.querySelector("#catalog-sort").value !== "recent";
+  const hasFilters = hasActiveFilterState();
   const groups = hasFilters
     ? (visibleFilms.length ? [{
       title: view === "saved" ? "Saját listám"
         : query ? `Találatok erre: „${query}”`
-          : genre !== "all" ? genre
+          : (genre !== "all" || mood !== "all")
+            ? [genre !== "all" ? genre : null, mood !== "all" ? getMoodLabel(mood) : null].filter(Boolean).join(" · ")
             : view === "movies" ? "Filmek"
               : view === "series" ? "Sorozatok" : "Felfedezés",
       items: visibleFilms
@@ -720,12 +1485,45 @@ function render() {
       return { ...section, items };
     }).filter((section) => section.items.length);
   if (!hasFilters) {
+    const topTen = uniqueFilms([...homeData.trending, ...homeData.movies, ...homeData.series]).slice(0, 10);
+    if (topTen.length >= 3) {
+      groups.unshift({
+        title: "Top 10 ezen a héten",
+        subtitle: "A legnépszerűbb filmek és sorozatok",
+        items: topTen,
+        ranked: true
+      });
+    }
     const recommendations = getPersonalizedRecommendations();
     if (recommendations.length) {
-      groups.splice(2, 0, {
+      groups.splice(Math.min(2, groups.length), 0, {
         title: "Neked ajánljuk",
         subtitle: "A listád és a megtekintéseid alapján",
         items: recommendations
+      });
+    }
+    const unseenRecommendations = getUnseenRecommendations();
+    if (unseenRecommendations.length) {
+      groups.splice(Math.min(3, groups.length), 0, {
+        title: "Neked, még nem látottakból",
+        subtitle: "Új ötletek az ízlésed alapján",
+        items: unseenRecommendations
+      });
+    }
+    const rewatchTitles = getRewatchTitles();
+    if (rewatchTitles.length) {
+      groups.splice(Math.min(4, groups.length), 0, {
+        title: "Nézd meg újra",
+        subtitle: "Megnézett címek a saját listádról",
+        items: rewatchTitles
+      });
+    }
+    const becauseYouWatched = getBecauseYouWatched();
+    if (becauseYouWatched) {
+      groups.splice(Math.min(5, groups.length), 0, {
+        title: "Mert ezt nézted",
+        subtitle: `Hasonló címek: ${becauseYouWatched.anchor.title}`,
+        items: becauseYouWatched.items
       });
     }
   }
@@ -745,10 +1543,10 @@ function render() {
         <button class="button button-quiet" data-load-more${loadingMore || currentPage >= totalPages ? " disabled" : ""}>${loadingMore ? "Betöltés…" : `Továbbiak betöltése (${currentPage}/${totalPages})`}</button>
       </div>`
     : "";
-  catalog.innerHTML = groups.map((group, index) => `<section class="catalog-row" aria-label="${escapeHtml(group.title)}">
+  catalog.innerHTML = groups.map((group, index) => `<section class="catalog-row${group.ranked ? " is-ranked-row" : ""}" aria-label="${escapeHtml(group.title)}">
     <div class="row-heading"><div><h2>${escapeHtml(group.title)}</h2><p>${escapeHtml(group.subtitle || `${group.items.length} találat`)}</p></div>
       ${group.items.length > 4 ? `<div class="row-controls"><button class="row-arrow" data-scroll="left" data-row="${index}" aria-label="Görgetés balra">‹</button><button class="row-arrow" data-scroll="right" data-row="${index}" aria-label="Görgetés jobbra">›</button></div>` : ""}
-    </div><div class="card-row" data-row-content="${index}">${group.items.map(cardMarkup).join("")}</div></section>`).join("");
+    </div><div class="card-row${group.ranked ? " is-ranked" : ""}" data-row-content="${index}">${group.items.map((film, itemIndex) => cardMarkup(film, group.ranked ? { rank: itemIndex + 1 } : {})).join("")}</div></section>`).join("");
   catalog.insertAdjacentHTML("beforeend", moreMarkup);
   observeMissingArtwork();
   observeCatalogAnimations();
@@ -759,11 +1557,24 @@ function render() {
     : view === "movies" ? "Filmek" : view === "series" ? "Sorozatok" : "Mit néznél ma?";
   document.querySelectorAll(".nav-link").forEach((button) => button.classList.toggle("is-active", button.dataset.view === view));
   document.querySelectorAll(".chip").forEach((button) => button.classList.toggle("is-selected", button.dataset.genre === genre));
+  document.querySelectorAll(".mood-chip").forEach((button) => {
+    const selected = button.dataset.mood === mood;
+    button.classList.toggle("is-selected", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
   document.querySelector("#watchlist-filter").hidden = view !== "saved";
   document.querySelector("#watchlist-filter-label").hidden = view !== "saved";
   document.querySelector("#clear-history").hidden = view !== "history" || historyItems.length === 0;
+  renderActiveFilters();
+  renderFilterPresets();
+  renderSavedSummary();
   renderHero(homeData.trending[0] || homeData.movies[0] || null);
+  renderDailyPick();
   renderContinueWatching();
+  if (dialog.open && detailsFilm) {
+    syncDialogListControls();
+    syncDialogProgressControls();
+  }
   saveList();
 }
 
@@ -784,6 +1595,36 @@ function formatPlaybackPosition(seconds) {
     : `${minutes}:${String(remainingSeconds).padStart(2, "0")}`;
 }
 
+function renderSavedSummary() {
+  const section = document.querySelector("#saved-summary");
+  if (!section) return;
+  const items = [...saved.values()];
+  if (view !== "saved" || !items.length || !window.moviexLibrary?.getStatusCounts) {
+    section.hidden = true;
+    section.replaceChildren();
+    return;
+  }
+  const summary = window.moviexLibrary.getStatusCounts(items);
+  const percent = window.moviexLibrary.getCompletionPercent(summary);
+  const active = document.querySelector("#watchlist-filter")?.value || "all";
+  const stat = (status, label, count) => `<button type="button" class="saved-stat${active === status ? " is-active" : ""}" data-saved-summary-filter="${status}">
+    <strong>${count}</strong><span>${label}</span>
+  </button>`;
+  section.hidden = false;
+  section.innerHTML = `
+    <div class="saved-summary-head">
+      <div><p class="eyebrow">SAJÁT LISTA ÁLLAPOTA</p><strong>${summary.total} cím · ${percent}% megnézve</strong></div>
+      <span class="saved-summary-total">${summary.watched} / ${summary.total} megnézve</span>
+    </div>
+    <div class="saved-progress" role="progressbar" aria-label="Megnézett címek aránya" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></div>
+    <div class="saved-stats">
+      ${stat("all", "Összes", summary.total)}
+      ${stat("want-to-watch", "Megnézendő", summary.wantToWatch)}
+      ${stat("watching", "Elkezdtem", summary.watching)}
+      ${stat("watched", "Megnéztem", summary.watched)}
+    </div>`;
+}
+
 function renderContinueWatching() {
   const section = document.querySelector("#continue-watching");
   const list = document.querySelector("#continue-watching-list");
@@ -797,10 +1638,13 @@ function renderContinueWatching() {
     item.mediaType !== "tv" || item.seasonNumber === null || item.episodeNumber === null ||
     !watchedEpisodes.has(watchedEpisodeKey(item.tmdbId, item.seasonNumber, item.episodeNumber)));
   for (const item of entries) {
+    const key = watchProgressKey(item.mediaType, item.tmdbId);
+    const wrapper = document.createElement("div");
+    wrapper.className = "continue-watch-item";
     const button = document.createElement("button");
     button.type = "button";
     button.className = "continue-watch-card";
-    button.dataset.continueWatch = watchProgressKey(item.mediaType, item.tmdbId);
+    button.dataset.continueWatch = key;
     const title = document.createElement("strong");
     title.textContent = item.title;
     const details = document.createElement("span");
@@ -812,9 +1656,33 @@ function renderContinueWatching() {
       ? `Folytatás innen: ${formatPlaybackPosition(item.positionSeconds)}`
       : "Folytatás";
     button.append(title, details, position);
-    list.append(button);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "continue-watch-remove";
+    remove.dataset.removeContinue = key;
+    remove.setAttribute("aria-label", `„${item.title}” eltávolítása a folytatásból`);
+    remove.textContent = "×";
+    wrapper.append(button, remove);
+    list.append(wrapper);
   }
   section.hidden = list.children.length === 0;
+}
+
+async function removeWatchProgressItem(key) {
+  if (!currentUser) return;
+  const progress = watchProgress.get(key);
+  if (!progress) return;
+  try {
+    await requestApi(`/watch-progress/${encodeURIComponent(progress.mediaType)}/${encodeURIComponent(progress.tmdbId)}`, {
+      method: "DELETE"
+    });
+    watchProgress.delete(key);
+    renderContinueWatching();
+    render();
+    showToast(`„${progress.title || "A cím"}” eltávolítva a folytatásból.`);
+  } catch (error) {
+    showToast(`A folytatás eltávolítása nem sikerült: ${error.message}`);
+  }
 }
 
 async function clearAllWatchProgress() {
@@ -1939,6 +2807,46 @@ async function initializeTvConnectionRoute() {
   }
 }
 
+function syncDialogListControls() {
+  const statusWrap = document.querySelector("#dialog-status-wrap");
+  const statusSelect = document.querySelector("#dialog-status");
+  const saveButton = document.querySelector("#dialog-save");
+  if (!detailsFilm) {
+    if (statusWrap) statusWrap.hidden = true;
+    return;
+  }
+  const isSaved = saved.has(detailsFilm.key);
+  if (saveButton) {
+    saveButton.textContent = isSaved ? "✓ Eltávolítás a saját listámból" : "＋ Saját listámhoz";
+  }
+  if (statusWrap && statusSelect) {
+    statusWrap.hidden = !isSaved;
+    statusSelect.value = saved.get(detailsFilm.key)?.listStatus || "want-to-watch";
+  }
+}
+
+function syncDialogProgressControls() {
+  const button = document.querySelector("#dialog-continue");
+  if (!button) return;
+  const progress = detailsFilm && currentUser
+    ? watchProgress.get(watchProgressKey(detailsFilm.mediaType, detailsFilm.tmdbId))
+    : null;
+  const episodeAlreadyWatched = Boolean(progress?.mediaType === "tv" &&
+    progress.seasonNumber !== null && progress.episodeNumber !== null &&
+    watchedEpisodes.has(watchedEpisodeKey(progress.tmdbId, progress.seasonNumber, progress.episodeNumber)));
+  if (!progress || episodeAlreadyWatched) {
+    button.hidden = true;
+    delete button.dataset.resumeDetails;
+    return;
+  }
+  const episodeLabel = progress.mediaType === "tv" &&
+    Number.isSafeInteger(progress.seasonNumber) && Number.isSafeInteger(progress.episodeNumber)
+    ? `${progress.seasonNumber}. évad · ${progress.episodeNumber}. epizód · ` : "";
+  button.hidden = false;
+  button.dataset.resumeDetails = detailsFilm.key;
+  button.textContent = `▶ Folytatás: ${episodeLabel}${formatPlaybackPosition(Number(progress.positionSeconds) || 0)}`;
+}
+
 async function toggleSaved(key) {
   const film = filmIndex.get(key) || saved.get(key);
   if (!film) return;
@@ -1972,10 +2880,7 @@ async function toggleSaved(key) {
       showToast(`„${film.title}” elmentve a listádba.`);
     }
     render();
-    if (dialog.open) {
-      document.querySelector("#dialog-save").textContent = saved.has(key)
-        ? "✓ Eltávolítás a saját listámból" : "＋ Saját listámhoz";
-    }
+    if (dialog.open) syncDialogListControls();
   } catch (error) {
     showToast(`A lista frissítése nem sikerült: ${error.message}`);
   }
@@ -2002,6 +2907,7 @@ async function updateWatchlistStatus(key, status) {
       guestSaved.set(key, updated);
     }
     render();
+    if (dialog.open) syncDialogListControls();
     showToast(`„${film.title}” állapota frissült.`);
   } catch (error) {
     render();
@@ -2022,6 +2928,7 @@ function showAdminSection(section) {
   });
   const content = document.querySelector(".admin-content");
   if (content) content.scrollTop = 0;
+  if (target === "videos") renderLocalVideoTarget();
 }
 
 async function loadAdminPanel() {
@@ -2049,6 +2956,8 @@ async function loadAdminPanel() {
     void loadAdminReviews();
     void loadAdminEmail();
     void loadAdminAudit();
+    void refreshCatalogMergeJob();
+    void loadLocalVideoLibrary();
     await Promise.all([loadAdminRequests(), loadAdminCatalogTitles()]);
   } catch (error) {
     errorElement.textContent = error.message;
@@ -2617,7 +3526,9 @@ async function loadSourceDirectory(reset = true) {
       label.dataset.sourceDirectoryLabel = String(source.id);
       const url = document.createElement("input");
       url.type = "url";
-      url.value = source.url;
+      const localPlayer = isLocalVideoPlayer(source.url);
+      url.value = localPlayer ? new URL(source.url, window.location.origin).href : source.url;
+      url.readOnly = localPlayer;
       url.dataset.sourceDirectoryUrl = String(source.id);
       const adblock = document.createElement("select");
       adblock.dataset.sourceDirectoryAdblock = String(source.id);
@@ -2635,6 +3546,11 @@ async function loadSourceDirectory(reset = true) {
       save.className = "button button-quiet";
       save.textContent = "Mentés";
       save.dataset.saveSourceDirectory = String(source.id);
+      if (localPlayer) {
+        adblock.disabled = true;
+        save.disabled = true;
+        save.title = "A saját videó kapcsolata az adatlapnál távolítható el.";
+      }
       row.append(title, label, url, adblock, save);
       fragment.append(row);
     }
@@ -2712,552 +3628,107 @@ async function populateBulkSourceEpisodes(film, seasonNumber) {
   }
 }
 
-function normalizeMergeTitle(title) {
-  return String(title || "")
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLocaleLowerCase("hu")
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim()
-    .replace(/^(?:a|az|the|an)\s+/u, "");
-}
+const { parseMergeEpisodeTitle, parseMergeSeriesEpisodeTitle, findMergeEpisodeCoordinates } =
+  window.createCatalogMergeTools(requestApi);
 
-function mergeTitleYearMatches(source, target, inferredYear = "") {
-  const sourceYear = source.year || inferredYear;
-  return !sourceYear || !target.year || sourceYear === target.year;
-}
+let catalogMergePollTimer = null;
+let catalogMergeSeenJob = "";
+let catalogMergeSeenSequence = 0;
+let catalogMergeAppliedJob = "";
 
-function mergeTitlesMatch(left, right) {
-  const first = normalizeMergeTitle(left);
-  const second = normalizeMergeTitle(right);
-  if (!first || !second) return false;
-  if (first === second) return true;
-  if (Math.min(first.length, second.length) < 5 ||
-      Math.abs(first.length - second.length) > 1) return false;
-  let firstIndex = 0;
-  let secondIndex = 0;
-  let differences = 0;
-  while (firstIndex < first.length && secondIndex < second.length) {
-    if (first[firstIndex] === second[secondIndex]) {
-      firstIndex++;
-      secondIndex++;
-      continue;
-    }
-    if (++differences > 1) return false;
-    if (first.length > second.length) firstIndex++;
-    else if (second.length > first.length) secondIndex++;
-    else {
-      firstIndex++;
-      secondIndex++;
-    }
+async function applyCatalogMergeMappings(job) {
+  const mappings = new Map(job.mappings.map((item) => [item.sourceKey, item.title]));
+  const selectedTarget = mappings.get(selectedMediaTitle?.key);
+  for (const [sourceKey, title] of mappings) {
+    filmIndex.delete(sourceKey);
+    filmIndex.set(title.key, title);
+    if (detailsFilm?.key === sourceKey) detailsFilm = title;
+    if (watchFilm?.key === sourceKey) watchFilm = title;
   }
-  return differences + Number(firstIndex < first.length || secondIndex < second.length) === 1;
+  historyItems = historyItems.map((item) => {
+    const title = mappings.get(item.key);
+    return title ? {
+      ...item, key: title.key, tmdbId: title.tmdbId, mediaType: title.mediaType,
+      title: title.title, posterPath: title.posterPath || item.posterPath,
+      backdropPath: title.backdropPath || item.backdropPath
+    } : item;
+  });
+  const seen = new Set();
+  historyItems = historyItems.filter((item) => {
+    if (seen.has(item.key)) return false;
+    seen.add(item.key);
+    return true;
+  });
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(historyItems));
+  catalogMergeSearchResults = catalogMergeSearchResults.filter((item) => !mappings.has(item.key));
+  await loadAdminCatalogTitles();
+  renderCatalogMergeSearchResults();
+  if (currentUser) await loadPersonalState();
+  await loadHome();
+  if (selectedTarget) await selectAdminCatalogTitle(selectedTarget);
 }
 
-function getMergeTitleMatchScore(film, titleVariants) {
-  let bestScore = 0;
-  for (const candidateTitle of [film.title, film.originalTitle]) {
-    const candidate = normalizeMergeTitle(candidateTitle);
-    if (!candidate) continue;
-    const candidateTokens = candidate.split(" ");
-    for (const variant of titleVariants) {
-      const title = normalizeMergeTitle(variant);
-      if (!title) continue;
-      const length = Math.min(title.length, 200);
-      if (candidate === title) {
-        bestScore = Math.max(bestScore, 1000 + length);
-      } else if (Math.min(candidate.length, title.length) >= 5 &&
-                 Math.abs(candidate.length - title.length) <= 1 &&
-                 mergeTitlesMatch(candidate, title)) {
-        bestScore = Math.max(bestScore, 700 + length);
+async function refreshCatalogMergeJob() {
+  clearTimeout(catalogMergePollTimer);
+  const button = document.querySelector("#catalog-merge-auto");
+  const status = document.querySelector("#catalog-merge-auto-status");
+  try {
+    const { job } = await requestApi("/admin/catalog/merge/auto");
+    if (!job) {
+      button.disabled = false;
+      return;
+    }
+    if (catalogMergeSeenJob !== job.id) {
+      catalogMergeSeenJob = job.id;
+      catalogMergeSeenSequence = 0;
+    }
+    for (const entry of job.events) {
+      if (entry.sequence <= catalogMergeSeenSequence) continue;
+      console.info("[Automatikus összevonás]", entry);
+      catalogMergeSeenSequence = entry.sequence;
+    }
+    const active = job.phase === "searching" || job.phase === "merging";
+    button.disabled = active;
+    status.hidden = false;
+    if (job.phase === "searching") {
+      status.textContent = `Háttérben keresés: ${job.current} / ${job.total || "?"}. A lap bezárható.`;
+    } else if (job.phase === "merging") {
+      status.textContent = `Háttérben összevonás: ${job.current} / ${job.planned}. Kész: ${job.merged}, sikertelen: ${job.failed}.`;
+    } else {
+      status.textContent = `${job.phase === "failed" ? `A folyamat leállt: ${job.error}.` : "A folyamat befejeződött."} ` +
+        `Összevonva: ${job.merged}, kihagyva: ${job.skipped}, sikertelen: ${job.failed}. ` +
+        [...job.failureExamples.map((item) => `${item.title}: ${item.message}`),
+          ...job.skippedExamples.map((item) => `${item.title}: ${item.reason}`)].slice(0, 5).join("; ");
+      if (job.mappings.length && catalogMergeAppliedJob !== job.id) {
+        await applyCatalogMergeMappings(job);
+        catalogMergeAppliedJob = job.id;
       }
-      const sourceTokens = title.split(" ");
-      for (const sourceToken of sourceTokens) {
-        if (sourceToken.length < 5) continue;
-        for (const candidateToken of candidateTokens) {
-          const possessiveToken = candidateToken.length > 5 && candidateToken.endsWith("s")
-            ? candidateToken.slice(0, -1) : candidateToken;
-          if (mergeTitlesMatch(sourceToken, possessiveToken)) {
-            bestScore = Math.max(bestScore, 500 + Math.min(sourceToken.length, 20));
-          }
-        }
-      }
     }
-  }
-  return bestScore;
-}
-
-function cleanMergeSourceTitle(title) {
-  let cleaned = String(title || "").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
-  cleaned = cleaned
-    .replace(/\s+\d{4}[./-]\d{1,2}[./-]\d{1,2}\s*$/u, "")
-    .replace(/\s*[\[(]\s*(?:eredeti|original)\s*[\])]\s*$/iu, "");
-  cleaned = cleaned.replace(
-    /(?:^|\s|[-–—])(?:teljes\s+film|teljes|magyarul|eredeti|original|szinkronos|feliratos|hun(?:garyfilms)?|eng|1080p|720p|480p|2160p|web[- ]?dl|nf|netflix|hdtv|bluray)\b.*$/iu,
-    ""
-  );
-  return cleaned.replace(/[\s!?.:;,_–—-]+$/u, "").trim();
-}
-
-function getMergeTitleAliases(title) {
-  const cleaned = cleanMergeSourceTitle(title);
-  const aliases = [cleaned, title].filter(Boolean);
-  const segments = cleaned.split(/\s*[\/|]\s*/u).filter(Boolean);
-  if (segments.length > 1) {
-    aliases.push(...segments);
-    const leadingWords = segments[0].match(/[\p{L}\p{N}]+/gu) || [];
-    for (let start = 1; start <= leadingWords.length - 2; start++) {
-      aliases.push(leadingWords.slice(start).join(" "));
+    if (active && currentUser?.role === "admin") {
+      catalogMergePollTimer = setTimeout(refreshCatalogMergeJob, 2000);
     }
+  } catch (error) {
+    button.disabled = false;
+    status.hidden = false;
+    status.textContent = `A háttérfeladat állapota nem érhető el: ${error.message}`;
+    console.error("[Automatikus összevonás] Állapotlekérés sikertelen:", error);
   }
-  return [...new Set(aliases.map((value) => value.trim()).filter(Boolean))];
-}
-
-function getMergeSearchQueries(aliases) {
-  return [...new Set(aliases.map((value) => value.trim()).filter(Boolean))];
-}
-
-function getMergeTypoSearchQueries(aliases) {
-  const title = aliases[0] || "";
-  const words = title.match(/[\p{L}\p{N}]+/gu) || [];
-  const queries = [];
-  for (const word of words) {
-    if (word.length < 5 || word.length > 16) continue;
-    for (let index = 1; index < word.length - 1; index++) {
-      const corrected = `${word.slice(0, index)}${word.slice(index + 1)}`;
-      queries.push(title.replace(word, corrected));
-    }
-  }
-  return [...new Set(queries.map((value) => value.trim()).filter(Boolean))];
-}
-
-function isMergeSeriesTitlePrefix(sourceTitle, targetTitle) {
-  const source = normalizeMergeTitle(sourceTitle);
-  const target = normalizeMergeTitle(targetTitle);
-  if (source && source === target) return true;
-  return target.split(" ").length >= 2 && source.startsWith(`${target} `);
-}
-
-function mergeRomanSeason(value) {
-  if (/^\d+$/.test(value)) return Number(value);
-  const roman = value.toUpperCase();
-  if (!/^(?=.)M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/.test(roman)) {
-    return NaN;
-  }
-  const values = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
-  let total = 0;
-  for (let index = 0; index < roman.length; index++) {
-    total += values[roman[index]] < (values[roman[index + 1]] || 0)
-      ? -values[roman[index]] : values[roman[index]];
-  }
-  return total;
-}
-
-function parseMergeEpisodeTitle(title) {
-  const normalized = String(title || "").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
-  const labeledEpisode = normalized.match(
-    /^(.*?)\s*(?:[-–—:]\s*)?(?:(\d{1,3}|[ivxlcdm]+)\s*\.?\s*(?:évad|evad|season)\s*)?(\d{1,4})\s*\.?\s*(?:rész|resz|epizód|epizod|episode)\b\s*$/i
-  );
-  const numberedSeasonEpisode = normalized.match(
-    /^(.*?)\s*(?:[-–—:]\s*)?(\d{1,3}|[ivxlcdm]+)\s*\.?\s*(?:évad|evad|season)\s*(\d{1,4})\s*\.?\s*$/i
-  );
-  const standardEpisode = normalized.match(/^(.*?)\s*(?:[-–—:]\s*)?S(\d{1,3})\s*E(\d{1,4})\b/i);
-  const compactEpisode = normalized.match(/^(.*?)\s*(?:[-–—:]\s*)?(\d{1,3})x(\d{1,4})\b/i);
-  const match = labeledEpisode || numberedSeasonEpisode || standardEpisode || compactEpisode;
-  if (!match) return null;
-  const titleName = match[1]
-    .replace(/[\s.,:;_-]+$/u, "").trim()
-    .replace(/^Renivideo/i, "").trim();
-  const seasonNumber = labeledEpisode
-    ? mergeRomanSeason(labeledEpisode[2] || "1")
-    : numberedSeasonEpisode
-      ? mergeRomanSeason(numberedSeasonEpisode[2])
-      : Number(standardEpisode ? standardEpisode[2] : compactEpisode[2]);
-  const episodeNumber = Number(labeledEpisode
-    ? labeledEpisode[3]
-    : numberedSeasonEpisode ? numberedSeasonEpisode[3]
-      : standardEpisode ? standardEpisode[3] : compactEpisode[3]);
-  if (!titleName || !Number.isSafeInteger(seasonNumber) || seasonNumber < 0 || seasonNumber > 1000 ||
-      !Number.isSafeInteger(episodeNumber) || episodeNumber < 1 || episodeNumber > 10000) return null;
-  return { title: titleName, seasonNumber, episodeNumber };
-}
-
-function parseMergeTitleYear(title) {
-  const match = String(title || "").match(/^(.*?)\s*[\[(]\s*((?:18|19|20)\d{2})\s*[\])]\s*$/u);
-  return match && match[1].trim()
-    ? { title: match[1].trim(), year: match[2] }
-    : null;
-}
-
-function parseMergeSeriesEpisodeTitle(title) {
-  const normalized = String(title || "").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
-  const parts = normalized.match(/^(.{2,100}?)\s+[\/|]\s+(.{2,250})$/u);
-  if (!parts) return null;
-  const seriesTitle = parts[1].trim();
-  let episodeTitle = parts[2].trim();
-  let seasonNumber = null;
-  let episodeNumber = null;
-  let hasExplicitCoordinates = false;
-  const labeled = episodeTitle.match(
-    /^(?:(\d{1,3}|[ivxlcdm]+)\s*\.?\s*(?:évad|evad|season)\s*)?(\d{1,4})\s*\.?\s*(?:rész|resz|epizód|epizod|episode)\s*[:–—-]?\s*(.*)$/iu
-  );
-  const standard = episodeTitle.match(/^S(\d{1,3})\s*E(\d{1,4})\s*[:–—-]?\s*(.*)$/iu);
-  const compact = episodeTitle.match(/^(\d{1,3})x(\d{1,4})\s*[:–—-]?\s*(.*)$/iu);
-  const chapter = episodeTitle.match(
-    /^(\d{1,4})\s*\.?\s*(?:fejezet|chapter)\s*[:–—-]?\s*(.*)$/iu
-  );
-  if (labeled || standard || compact) {
-    const match = labeled || standard || compact;
-    seasonNumber = labeled
-      ? mergeRomanSeason(labeled[1] || "1")
-      : Number(standard ? standard[1] : compact[1]);
-    episodeNumber = Number(labeled
-      ? labeled[2] : standard ? standard[2] : compact[2]);
-    episodeTitle = match[3].trim();
-    hasExplicitCoordinates = true;
-  } else if (chapter) {
-    seasonNumber = 1;
-    episodeNumber = Number(chapter[1]);
-    episodeTitle = chapter[2].trim();
-    hasExplicitCoordinates = true;
-  }
-  if (!seriesTitle || !episodeTitle || episodeTitle.length > 250 ||
-      (hasExplicitCoordinates &&
-        (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0 || seasonNumber > 1000 ||
-         !Number.isSafeInteger(episodeNumber) || episodeNumber < 1 || episodeNumber > 10000))) {
-    return null;
-  }
-  return { title: seriesTitle, episodeTitle, seasonNumber, episodeNumber, hasExplicitCoordinates };
-}
-
-async function findMergeEpisodeCoordinates(target, episode, cache) {
-  if (!cache.has(target.key)) {
-    cache.set(target.key, (async () => {
-      const details = await requestApi(`/details/tv/${encodeURIComponent(target.tmdbId)}`);
-      return (details.seasons || [])
-        .filter((season) => Number.isSafeInteger(Number(season.seasonNumber)) &&
-          Number(season.seasonNumber) >= 0)
-        .map((season) => ({
-          seasonNumber: Number(season.seasonNumber),
-          episodeCount: Math.max(
-            Number(season.episodeCount) || 0,
-            (season.episodes || []).length
-          ),
-          episodes: season.episodes || []
-        }));
-    })());
-  }
-  const seasons = await cache.get(target.key);
-  if (episode.hasExplicitCoordinates) {
-    const season = seasons.find((item) => item.seasonNumber === episode.seasonNumber);
-    return season && (season.episodes.some((item) =>
-      Number(item.episodeNumber) === episode.episodeNumber) ||
-      season.episodeCount >= episode.episodeNumber)
-      ? { seasonNumber: episode.seasonNumber, episodeNumber: episode.episodeNumber }
-      : null;
-  }
-  const episodesBySeason = [];
-  for (let index = 0; index < seasons.length; index += 3) {
-    const seasonBatch = await Promise.all(seasons.slice(index, index + 3).map(async (season) => {
-      if (target.isCustom || season.episodeCount === 0) return season;
-      const seasonKey = `${target.key}:${season.seasonNumber}`;
-      if (!cache.has(seasonKey)) {
-        cache.set(seasonKey, requestApi(
-          `/details/tv/${encodeURIComponent(target.tmdbId)}/seasons/${encodeURIComponent(season.seasonNumber)}`
-        ).then((result) => result.episodes || []));
-      }
-      return { ...season, episodes: await cache.get(seasonKey) };
-    }));
-    episodesBySeason.push(...seasonBatch);
-  }
-  const name = normalizeMergeTitle(episode.episodeTitle);
-  const matches = episodesBySeason.flatMap((season) => season.episodes
-    .filter((item) => [item.name, item.originalName].some((candidate) =>
-      normalizeMergeTitle(candidate) === name))
-    .map((item) => ({
-      seasonNumber: season.seasonNumber,
-      episodeNumber: Number(item.episodeNumber)
-    })));
-  return matches.length === 1 ? matches[0] : null;
 }
 
 async function autoMergeCatalogDuplicates() {
   const button = document.querySelector("#catalog-merge-auto");
   const status = document.querySelector("#catalog-merge-auto-status");
-  const sources = adminCatalogTitles.filter((film) => !film.posterPath && !film.backdropPath);
-  if (!sources.length) {
-    status.textContent = "Nincs képet nélkülöző adatlap, amit automatikusan össze lehetne vonni.";
-    status.hidden = false;
-    return;
-  }
-
   button.disabled = true;
-  status.textContent = `Automatikus egyeztetés: 0 / ${sources.length}`;
   status.hidden = false;
-  const searchCache = new Map();
-  const episodeCache = new Map();
-  const plan = [];
-  const skipped = [];
+  status.textContent = "Háttérfeladat indítása…";
   try {
-    for (let index = 0; index < sources.length; index++) {
-      const source = sources[index];
-      status.textContent = `Automatikus egyeztetés: ${index + 1} / ${sources.length} · ${source.title}`;
-      const episode = source.isCustom ? parseMergeEpisodeTitle(source.title) : null;
-      const namedEpisode = source.isCustom && source.mediaType === "movie" && !episode
-        ? parseMergeSeriesEpisodeTitle(source.title) : null;
-      const titleYear = parseMergeTitleYear(source.title);
-      const yearConflict = Boolean(source.year && titleYear && source.year !== titleYear.year);
-      const sourceYear = source.year || titleYear?.year || "";
-      const sourceLooksLikeMovie = /\b(?:teljes(?:\s+film)?|feature\s+film)\b/iu.test(source.title);
-      const seriesTitleAttachment = source.isCustom && source.mediaType === "movie" &&
-        !sourceLooksLikeMovie &&
-        !episode && !namedEpisode && !titleYear;
-      const targetMediaTypes = episode || namedEpisode
-        ? ["tv"]
-        : source.isCustom && source.mediaType === "movie" && !sourceLooksLikeMovie
-          ? ["tv", "movie"] : [source.mediaType];
-      const sourceTitleAliases = namedEpisode
-        ? [namedEpisode.title]
-        : getMergeTitleAliases(source.title);
-      const titleVariants = new Set([
-        ...sourceTitleAliases,
-        ...sourceTitleAliases.map(normalizeMergeTitle),
-        ...(episode ? [normalizeMergeTitle(episode.title)] : []),
-        ...(episode ? [episode.title] : []),
-        ...(namedEpisode ? [normalizeMergeTitle(namedEpisode.title)] : []),
-        ...(namedEpisode ? [namedEpisode.title] : []),
-        ...(titleYear ? [normalizeMergeTitle(titleYear.title)] : []),
-        ...(titleYear ? [titleYear.title] : [])
-      ]);
-      const searchTitle = (episode?.title || namedEpisode?.title || titleYear?.title ||
-        cleanMergeSourceTitle(source.title) || source.title)
-        .replace(/_+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80).trim();
-      const searchTitles = [
-        ...getMergeSearchQueries(sourceTitleAliases),
-        ...(episode ? [episode.title] : []),
-        ...(namedEpisode ? [namedEpisode.title] : []),
-        ...(titleYear ? [titleYear.title] : []),
-        searchTitle
-      ].map((title) => title.replace(/_+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80).trim())
-        .filter(Boolean);
-      if (seriesTitleAttachment || namedEpisode) {
-        const tokens = searchTitle.match(/[\p{L}\p{N}]+/gu) || [];
-        for (let length = tokens.length - 1; length >= 2; length--) {
-          searchTitles.push(tokens.slice(0, length).join(" "));
-        }
-      }
-      const searchTypes = namedEpisode ? ["tv", "movie"] : targetMediaTypes;
-      const candidates = new Map();
-      const addCandidate = (film) => {
-        const titleScore = getMergeTitleMatchScore(film, titleVariants);
-        const prefixMatch = film.mediaType === "tv" &&
-          (seriesTitleAttachment || namedEpisode) &&
-          isMergeSeriesTitlePrefix(namedEpisode?.title || cleanMergeSourceTitle(source.title), film.title);
-        if (film.key !== source.key && searchTypes.includes(film.mediaType) &&
-            (film.posterPath || film.backdropPath) &&
-            (titleScore > 0 || prefixMatch) &&
-            !yearConflict && mergeTitleYearMatches(source, film, sourceYear)) {
-          const score = Math.max(titleScore, prefixMatch
-            ? 400 + Math.min(normalizeMergeTitle(film.title).length, 200) : 0);
-          const previous = candidates.get(film.key);
-          if (!previous || score > previous.score) candidates.set(film.key, { film, score });
-        }
-      };
-      for (const film of adminCatalogTitles) addCandidate(film);
-      for (const query of getMergeSearchQueries(searchTitles).slice(0, 8)) {
-        const cacheKey = normalizeMergeTitle(query);
-        let searchResults = searchCache.get(cacheKey);
-        if (!searchResults) {
-          const result = await requestApi(`/search?query=${encodeURIComponent(query)}`);
-          searchResults = result.results;
-          searchCache.set(cacheKey, searchResults);
-        }
-        for (const film of searchResults) addCandidate(film);
-      }
-      if (!candidates.size) {
-        for (const query of getMergeTypoSearchQueries(sourceTitleAliases).slice(0, 12)) {
-          const cacheKey = normalizeMergeTitle(query);
-          let searchResults = searchCache.get(cacheKey);
-          if (!searchResults) {
-            const result = await requestApi(`/search?query=${encodeURIComponent(query)}`);
-            searchResults = result.results;
-            searchCache.set(cacheKey, searchResults);
-          }
-          for (const film of searchResults) addCandidate(film);
-          if (candidates.size) break;
-        }
-      }
-      if (namedEpisode) {
-        const seriesCandidates = [...candidates.values()]
-          .filter((candidate) => candidate.film.mediaType === "tv");
-        if (seriesCandidates.length) {
-          candidates.clear();
-          for (const candidate of seriesCandidates) candidates.set(candidate.film.key, candidate);
-        }
-      }
-      const rankedCandidates = [...candidates.values()]
-        .sort((left, right) => right.score - left.score);
-      const bestCandidates = rankedCandidates.length
-        ? rankedCandidates.filter((candidate) => candidate.score === rankedCandidates[0].score)
-        : [];
-      if (bestCandidates.length === 1) {
-        const target = bestCandidates[0].film;
-        let resolvedEpisode = episode;
-        if (namedEpisode) {
-          if (target.mediaType !== "tv") {
-            plan.push({
-              source,
-              target,
-              episode: null,
-              seriesTitleAttachment: false,
-              episodeTitle: "",
-              inferredYear: sourceYear
-            });
-            continue;
-          }
-          try {
-            resolvedEpisode = await findMergeEpisodeCoordinates(target, namedEpisode, episodeCache);
-          } catch (error) {
-            skipped.push({
-              title: source.title,
-              reason: `az epizód TMDB-ellenőrzése sikertelen: ${error.message}`
-            });
-            continue;
-          }
-          if (!resolvedEpisode) {
-            skipped.push({
-              title: source.title,
-              reason: "a sorozat megtalálható, de az epizód címe vagy száma nem egyezik egyértelműen"
-            });
-            continue;
-          }
-        }
-        plan.push({
-          source,
-          target,
-          episode: resolvedEpisode,
-          seriesTitleAttachment: seriesTitleAttachment || Boolean(namedEpisode && resolvedEpisode),
-          episodeTitle: namedEpisode?.episodeTitle || "",
-          inferredYear: sourceYear
-        });
-      } else if (bestCandidates.length > 1) {
-        skipped.push({ title: source.title, reason: "több mentett vagy TMDB-képes találat" });
-      } else {
-        skipped.push({ title: source.title, reason: "nincs biztonságos képes címegyezés" });
-      }
-    }
+    await requestApi("/admin/catalog/merge/auto", { method: "POST" });
+    await refreshCatalogMergeJob();
   } catch (error) {
-    status.textContent = `Az automatikus keresés leállt: ${error.message}`;
-    status.hidden = false;
+    status.textContent = `Az indítás nem sikerült: ${error.message}`;
+    console.error("[Automatikus összevonás] Indítás sikertelen:", error);
     button.disabled = false;
-    return;
   }
-
-  if (!plan.length) {
-    status.textContent =
-      `Nem találtam biztonságosan összevonható adatlapot. Kihagyva: ${skipped.length}. ` +
-      skipped.slice(0, 5).map((item) => `${item.title} (${item.reason})`).join("; ");
-    status.hidden = false;
-    button.disabled = false;
-    return;
-  }
-
-  const preview = plan.slice(0, 5)
-    .map(({ source, target, episode, seriesTitleAttachment }) =>
-      `• ${source.title} (${source.type}) → ${target.title} (${target.type})` +
-      (episode ? ` · ${episode.seasonNumber}. évad ${episode.episodeNumber}. rész` :
-        seriesTitleAttachment ? " · a sorozat adatlapjára kerül, epizód nélkül" : ""))
-    .join("\n");
-  if (!window.confirm(
-    `${plan.length} egyértelmű cím-, sorozatcím- vagy epizódcím-egyezést találtam képes adatlaphoz. ` +
-    `${skipped.length} adatlapot kihagyok, ha nincs egyértelmű találat.\n\n${preview}` +
-    (plan.length > 5 ? "\n…" : "") +
-    "\n\nA folytatással a forrásadatlapok törlődnek az összevonás után."
-  )) {
-    status.textContent = `Az automatikus összevonást megszakítottad. ${plan.length} egyezés várakozott.`;
-    status.hidden = false;
-    button.disabled = false;
-    return;
-  }
-
-  let mergedCount = 0;
-  const failures = [];
-  const mergedTargets = new Map();
-  for (let index = 0; index < plan.length; index++) {
-    const { source, target, episode, episodeTitle } = plan[index];
-    status.textContent =
-      `Automatikus összevonás: ${index + 1} / ${plan.length} · ${source.title} → ${target.title}`;
-    try {
-      const result = await requestApi("/admin/catalog/merge", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mediaType: target.mediaType,
-          sourceMediaType: source.mediaType,
-          targetMediaType: target.mediaType,
-          targetTmdbId: target.tmdbId,
-          sourceTmdbId: source.tmdbId,
-          seasonNumber: episode?.seasonNumber,
-          episodeNumber: episode?.episodeNumber,
-          episodeTitle: episodeTitle || undefined
-        })
-      });
-      mergedCount++;
-      mergedTargets.set(source.key, result.title.key);
-      filmIndex.delete(source.key);
-      filmIndex.set(result.title.key, result.title);
-      historyItems = historyItems.map((item) => item.key === source.key ? {
-        ...item,
-        key: result.title.key,
-        tmdbId: result.title.tmdbId,
-        mediaType: result.title.mediaType,
-        title: result.title.title,
-        posterPath: result.title.posterPath || item.posterPath,
-        backdropPath: result.title.backdropPath || item.backdropPath
-      } : item);
-      if (detailsFilm?.key === source.key) detailsFilm = result.title;
-      if (watchFilm?.key === source.key) watchFilm = result.title;
-      for (const listName of ["added", "movies", "series", "trending"]) {
-        homeData[listName] = homeData[listName]
-          .filter((film) => film.key !== source.key)
-          .map((film) => film.key === result.title.key ? result.title : film);
-      }
-    } catch (error) {
-      failures.push(`${source.title}: ${error.message}`);
-    }
-  }
-
-  const selectedTargetKey = mergedTargets.get(selectedMediaTitle?.key);
-  const historyKeys = new Set();
-  historyItems = historyItems.filter((item) => {
-    if (historyKeys.has(item.key)) return false;
-    historyKeys.add(item.key);
-    return true;
-  });
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(historyItems));
-  const mergedTitleKeys = new Set([...mergedTargets.keys(), ...mergedTargets.values()]);
-  catalogMergeSearchResults = catalogMergeSearchResults
-    .filter((film) => !mergedTitleKeys.has(film.key));
-  await loadAdminCatalogTitles();
-  renderCatalogMergeSearchResults();
-  if (currentUser) await loadPersonalState();
-  render();
-  if (selectedTargetKey) {
-    const selectedTarget = adminCatalogTitles.find((film) => film.key === selectedTargetKey);
-    if (selectedTarget) await selectAdminCatalogTitle(selectedTarget);
-  }
-  const ambiguousCount = skipped.filter((item) => item.reason.includes("több mentett")).length;
-  const episodeMissingCount = skipped.filter((item) => item.reason.includes("epizód")).length;
-  const unmatchedCount = skipped.length - ambiguousCount - episodeMissingCount;
-  const details = [
-    `Kész: ${mergedCount} adatlap összevonva.`,
-    `Kihagyva: ${skipped.length} (${ambiguousCount} kétértelmű, ${unmatchedCount} címegyezés nélkül, ${episodeMissingCount} epizódegyezés nélkül).`,
-    skipped.length ? `Példák: ${skipped.slice(0, 3).map((item) => `${item.title} – ${item.reason}`).join("; ")}.` : "",
-    failures.length ? `Sikertelen: ${failures.length} (${failures.slice(0, 3).join("; ")}).` : ""
-  ].filter(Boolean);
-  status.textContent = details.join(" ");
-  status.hidden = false;
-  button.disabled = false;
 }
 
 async function loadAdminRequests() {
@@ -3324,6 +3795,133 @@ async function loadUserRequests() {
   }
 }
 
+let localVideoOffset = 0;
+let localVideoLoading = false;
+let localVideoMaxBytes = 10 * 1024 ** 3;
+
+function localVideoStatus(message) {
+  const status = document.querySelector("#local-video-status");
+  status.textContent = message;
+  status.hidden = false;
+}
+
+function renderLocalVideoTarget() {
+  const target = document.querySelector("#local-video-target");
+  if (!selectedMediaTitle) {
+    target.textContent = "Hozzárendeléshez előbb válassz egy adatlapot a Források és katalógus részben.";
+    return;
+  }
+  const name = selectedMediaTitle.title;
+  if (selectedMediaTitle.mediaType !== "tv") {
+    target.textContent = `Kiválasztott adatlap: ${name} · Film`;
+    return;
+  }
+  const season = document.querySelector("#media-season").value;
+  const episode = document.querySelector("#media-episode").value;
+  target.textContent = season && episode
+    ? `Kiválasztott adatlap: ${name} · ${season}. évad, ${episode}. epizód`
+    : `Kiválasztott adatlap: ${name} · válassz évadot és epizódot.`;
+}
+
+async function loadLocalVideoLibrary(reset = true) {
+  if (localVideoLoading) return;
+  localVideoLoading = true;
+  const list = document.querySelector("#local-video-list");
+  const more = document.querySelector("#local-video-more");
+  try {
+    if (reset) {
+      localVideoOffset = 0;
+      list.replaceChildren();
+      more.hidden = true;
+    }
+    const result = await requestApi(`/admin/local-videos?offset=${localVideoOffset}`);
+    localVideoMaxBytes = result.maxBytes;
+    for (const video of result.videos) {
+      const row = document.createElement("div");
+      row.className = "local-video-row";
+      const title = document.createElement("strong");
+      title.textContent = video.filename;
+      const size = document.createElement("small");
+      size.textContent = `${(video.size / 1024 ** 2).toFixed(1)} MB`;
+      const link = document.createElement("a");
+      link.href = new URL(video.playerPath, window.location.origin).href;
+      link.textContent = "Lejátszó";
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "button button-quiet";
+      copy.textContent = "Link másolása";
+      copy.dataset.copyLocalVideo = video.id;
+      const attach = document.createElement("button");
+      attach.type = "button";
+      attach.className = "button button-quiet";
+      attach.textContent = "Hozzáadás a kiválasztott adatlaphoz";
+      attach.dataset.attachLocalVideo = video.id;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "button button-quiet";
+      remove.textContent = "Fájl törlése";
+      remove.dataset.deleteLocalVideo = video.id;
+      row.append(title, size, link, copy, attach, remove);
+      list.append(row);
+    }
+    localVideoOffset += result.videos.length;
+    if (reset && !result.videos.length) list.textContent = "Még nincs feltöltött videó.";
+    more.hidden = !result.hasMore;
+  } catch (error) {
+    localVideoStatus(`A videók betöltése nem sikerült: ${error.message}`);
+    console.error("Saját videók betöltése sikertelen:", error);
+  } finally {
+    localVideoLoading = false;
+  }
+}
+
+function uploadLocalVideo(file) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `${API_BASE}/admin/local-videos`);
+    request.setRequestHeader("Content-Type", "application/octet-stream");
+    request.setRequestHeader("X-Video-Filename", encodeURIComponent(file.name));
+    request.upload.addEventListener("progress", (event) => {
+      if (!event.lengthComputable) return;
+      const percent = Math.floor(event.loaded / event.total * 100);
+      document.querySelector("#local-video-progress").value = percent;
+      localVideoStatus(`Feltöltés: ${percent}%${percent === 100 ? " – fájl mentése…" : ""}`);
+    });
+    request.addEventListener("load", () => {
+      let result;
+      try { result = JSON.parse(request.responseText); } catch {
+        return reject(new Error(`A szerver érvénytelen választ adott (HTTP ${request.status}).`));
+      }
+      if (request.status < 200 || request.status >= 300) {
+        return reject(new Error(result.message || `Feltöltési hiba (HTTP ${request.status}).`));
+      }
+      resolve(result.video);
+    });
+    request.addEventListener("error", () => reject(new Error("A kapcsolat megszakadt feltöltés közben.")));
+    request.addEventListener("abort", () => reject(new Error("A feltöltés megszakadt.")));
+    request.send(file);
+  });
+}
+
+async function attachLocalVideoToTitle(id) {
+  if (!selectedMediaTitle) throw new Error("Először válassz ki egy mentett adatlapot a Források és katalógus részben.");
+  const isEpisode = selectedMediaTitle.mediaType === "tv";
+  const seasonValue = document.querySelector("#media-season").value;
+  const episodeValue = document.querySelector("#media-episode").value;
+  if (isEpisode && (!seasonValue || !episodeValue)) throw new Error("Válassz évadot és epizódot.");
+  await requestApi(`/admin/local-videos/${encodeURIComponent(id)}/attach`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mediaType: selectedMediaTitle.mediaType,
+      tmdbId: selectedMediaTitle.tmdbId,
+      ...(isEpisode ? { seasonNumber: Number(seasonValue), episodeNumber: Number(episodeValue) } : {})
+    })
+  });
+}
+
 function showMediaManagerError(message) {
   const error = document.querySelector("#media-manager-error");
   error.textContent = message;
@@ -3345,7 +3943,9 @@ function renderAdminVideoLinks(links) {
     info.textContent = `${link.label} · ${sourceType}${scope}`;
     const url = document.createElement("input");
     url.type = "url";
-    url.value = link.url;
+    const localPlayer = isLocalVideoPlayer(link.url);
+    url.value = localPlayer ? new URL(link.url, window.location.origin).href : link.url;
+    url.readOnly = localPlayer;
     url.required = true;
     url.setAttribute("aria-label", `${link.label} forráslinkje`);
     url.dataset.editMediaLinkUrl = String(link.id);
@@ -3367,6 +3967,11 @@ function renderAdminVideoLinks(links) {
     update.textContent = "Link frissítése";
     update.dataset.updateMediaLink = String(link.id);
     update.dataset.currentLabel = link.label;
+    if (localPlayer) {
+      adblock.disabled = true;
+      update.disabled = true;
+      update.title = "A saját videó linkje nem módosítható.";
+    }
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "button button-quiet";
@@ -3727,6 +4332,16 @@ function renderTitleVideoLinks(links) {
   const section = document.querySelector("#title-video-sources");
   const container = document.querySelector("#title-video-links");
   container.replaceChildren();
+  if (!currentUser) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button-quiet";
+    button.dataset.videoLogin = "";
+    button.textContent = "Jelentkezz be a megtekintéshez";
+    container.append(button);
+    section.hidden = false;
+    return;
+  }
   for (const link of links) {
     const button = document.createElement("button");
     button.type = "button";
@@ -3747,7 +4362,7 @@ function pathExtension(value) {
 }
 
 async function beginPlaybackLease(film, seasonNumber = null, episodeNumber = null) {
-  if (!currentUser) return true;
+  if (!currentUser) return false;
   const key = `${film.mediaType}:${film.tmdbId}:${seasonNumber ?? ""}:${episodeNumber ?? ""}`;
   if (currentPlaybackId && currentPlaybackKey === key) return true;
   await stopPlaybackLease();
@@ -3836,18 +4451,27 @@ async function removeWatchProgress(film) {
   }
 }
 
-async function playVideoSource(type, sourceUrl, resumeSeconds = 0, adblockMode = "auto") {
+function isLocalVideoPlayer(value) {
+  return window.moviexVideoSourcePolicy.isLocalVideoPlayer(value, window.location.origin);
+}
+
+async function playVideoSource(type, sourceUrl, resumeSeconds = 0, adblockMode = "auto", isTrailer = false) {
+  if (!currentUser && !isTrailer) {
+    showToast("A megtekintéshez jelentkezz be.");
+    openAuthDialog("login");
+    return;
+  }
   const status = document.querySelector("#trailer-status");
   const statusText = status.querySelector(".trailer-status-text");
   const frame = document.querySelector("#trailer-frame");
   let url;
   try {
-    url = new URL(sourceUrl);
+    url = new URL(sourceUrl, window.location.origin);
   } catch {
     showToast("Érvénytelen videólink.");
     return;
   }
-  if (url.protocol !== "https:") {
+  if (url.protocol !== "https:" && !isLocalVideoPlayer(sourceUrl)) {
     showToast("A lejátszáshoz biztonságos HTTPS-link szükséges.");
     return;
   }
@@ -3862,7 +4486,7 @@ async function playVideoSource(type, sourceUrl, resumeSeconds = 0, adblockMode =
     showToast("Nem támogatott videóforrás.");
     return;
   }
-  if (detailsFilm && !await beginPlaybackLease(detailsFilm)) return;
+  if (detailsFilm && currentUser && !await beginPlaybackLease(detailsFilm)) return;
   if (detailsFilm?.mediaType === "movie") {
     await saveWatchProgress(detailsFilm, null, null, resumeSeconds);
   }
@@ -4112,12 +4736,12 @@ async function playWatchSource(index) {
   }
   let url;
   try {
-    url = new URL(link.url);
+    url = new URL(link.url, window.location.origin);
   } catch {
     status.textContent = "Érvénytelen forráslink. Javítsd a linket az adminban.";
     return;
   }
-  if (url.protocol !== "https:") {
+  if (url.protocol !== "https:" && !isLocalVideoPlayer(link.url)) {
     status.textContent = "A forráslink nem HTTPS-es. Javítsd a linket az adminban.";
     return;
   }
@@ -4276,6 +4900,12 @@ async function loadWatchSeason(seasonNumber, episodeNumber = null) {
 
 async function openWatchView(film, seasonNumber, episodeNumber = null) {
   if (!film || film.mediaType !== "tv") return;
+  if (!currentUser) {
+    pendingPlaybackAction = { type: "episode", film, seasonNumber, episodeNumber };
+    showToast("A megtekintéshez jelentkezz be.");
+    openAuthDialog("login");
+    return;
+  }
   if (dialog.open) dialog.close();
   watchFilm = film;
   watchSeasons = film.seasons || [];
@@ -4353,9 +4983,182 @@ function renderTitleReviews(film, data) {
   }
 }
 
+function reviewKey(review) {
+  return `${review.mediaType}:${review.tmdbId}`;
+}
+
+function renderMyReviews() {
+  const list = document.querySelector("#my-reviews-list");
+  const summary = document.querySelector("#my-reviews-summary");
+  if (!list || !summary) return;
+  list.replaceChildren();
+  if (myReviewsLoading) {
+    summary.textContent = "Értékelések betöltése…";
+    return;
+  }
+  if (myReviewsError) {
+    summary.textContent = myReviewsError;
+    return;
+  }
+  const filter = (document.querySelector("#my-reviews-search")?.value || "").trim().toLocaleLowerCase("hu");
+  const filtered = myReviews.filter((review) => !filter ||
+    `${review.title} ${review.comment || ""}`.toLocaleLowerCase("hu").includes(filter));
+  const average = myReviews.length
+    ? (myReviews.reduce((total, review) => total + (Number(review.rating) || 0), 0) / myReviews.length).toFixed(1)
+    : "—";
+  summary.textContent = myReviews.length
+    ? `${myReviews.length} értékelés · átlag ★ ${average}`
+    : "Még nem értékeltél egy címet sem.";
+  if (!filtered.length) {
+    const empty = document.createElement("p");
+    empty.className = "my-reviews-empty";
+    empty.textContent = myReviews.length
+      ? "Nincs a keresésnek megfelelő értékelés."
+      : "Nyiss meg egy adatlapot, és írd meg az első értékelésedet.";
+    list.append(empty);
+    return;
+  }
+  for (const review of filtered) {
+    const record = review.record && typeof review.record === "object" ? review.record : {};
+    const key = reviewKey(review);
+    const item = document.createElement("article");
+    item.className = "my-review-item";
+    const art = document.createElement("div");
+    art.className = "my-review-art";
+    const poster = posterUrl(record.posterPath, "w342") || posterUrl(record.backdropPath, "w342");
+    if (poster) {
+      const image = document.createElement("img");
+      image.src = poster;
+      image.alt = "";
+      image.loading = "lazy";
+      image.decoding = "async";
+      art.append(image);
+    } else {
+      art.textContent = "M";
+    }
+    const copy = document.createElement("div");
+    copy.className = "my-review-copy";
+    const heading = document.createElement("div");
+    heading.className = "my-review-heading";
+    const title = document.createElement("strong");
+    title.textContent = review.title || record.title || "Cím";
+    const rating = document.createElement("span");
+    rating.className = "review-rating";
+    rating.textContent = `★ ${review.rating}/10`;
+    heading.append(title, rating);
+    const date = document.createElement("small");
+    date.textContent = reviewDateLabel(review.updatedAt || review.createdAt);
+    copy.append(heading, date);
+    const comment = document.createElement("p");
+    if (review.comment) {
+      comment.textContent = review.comment;
+    } else {
+      comment.className = "my-review-no-comment";
+      comment.textContent = "Hozzászólás nélkül";
+    }
+    copy.append(comment);
+    const actions = document.createElement("div");
+    actions.className = "my-review-actions";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "button button-quiet";
+    open.dataset.reviewOpen = key;
+    open.textContent = "Adatlap";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button button-quiet";
+    remove.dataset.reviewDelete = key;
+    remove.textContent = "Törlés";
+    actions.append(open, remove);
+    copy.append(actions);
+    item.append(art, copy);
+    list.append(item);
+  }
+}
+
+async function loadMyReviews() {
+  myReviewsLoading = true;
+  myReviewsError = null;
+  renderMyReviews();
+  try {
+    const result = await requestApi("/reviews/mine");
+    myReviews = Array.isArray(result.reviews) ? result.reviews : [];
+  } catch (error) {
+    myReviews = [];
+    myReviewsError = `Az értékelések betöltése nem sikerült: ${error.message}`;
+  } finally {
+    myReviewsLoading = false;
+    renderMyReviews();
+  }
+}
+
+function openMyReviewsDialog() {
+  if (!currentUser) {
+    showToast("Az értékeléseid megtekintéséhez jelentkezz be.");
+    openAuthDialog("login");
+    return;
+  }
+  const search = document.querySelector("#my-reviews-search");
+  if (search) search.value = "";
+  document.querySelector("#my-reviews-dialog").showModal();
+  void loadMyReviews();
+}
+
+function openReviewTitle(key) {
+  const review = myReviews.find((item) => reviewKey(item) === key);
+  if (!review) return;
+  const record = review.record && typeof review.record === "object" ? review.record : {};
+  filmIndex.set(key, {
+    ...record,
+    key,
+    mediaType: review.mediaType,
+    tmdbId: review.tmdbId,
+    title: review.title || record.title || "Cím",
+    type: record.type || (review.mediaType === "movie" ? "Film" : "Sorozat"),
+    year: record.year || "",
+    rating: record.rating || "—",
+    description: record.description || "",
+    genres: Array.isArray(record.genres) ? record.genres : []
+  });
+  document.querySelector("#my-reviews-dialog")?.close();
+  void openDetails(key);
+}
+
+async function deleteMyReview(key) {
+  if (!currentUser) return;
+  const review = myReviews.find((item) => reviewKey(item) === key);
+  if (!review) return;
+  if (!window.confirm(`Biztosan törlöd a(z) „${review.title}” értékelésedet?`)) return;
+  try {
+    await requestApi(`/reviews/${encodeURIComponent(review.mediaType)}/${encodeURIComponent(review.tmdbId)}`, {
+      method: "DELETE"
+    });
+    myReviews = myReviews.filter((item) => reviewKey(item) !== key);
+    renderMyReviews();
+    showToast("Az értékelés törölve.");
+    if (detailsFilm && detailsFilm.key === key) {
+      const refreshed = await requestApi(
+        `/reviews/${encodeURIComponent(detailsFilm.mediaType)}/${encodeURIComponent(detailsFilm.tmdbId)}`
+      );
+      if (detailsFilm && detailsFilm.key === key) renderTitleReviews(detailsFilm, refreshed);
+    }
+  } catch (error) {
+    showToast(`Az értékelés törlése nem sikerült: ${error.message}`);
+  }
+}
+
 async function openDetails(key) {
   const film = filmIndex.get(key) || saved.get(key);
   if (!film) return;
+  if (film.mediaType === "movie") {
+    if (startupAccountState) await startupAccountState;
+    if (!currentUser) {
+      pendingPlaybackAction = { type: "movie", key };
+      showToast("A film megtekintéséhez jelentkezz be.");
+      openAuthDialog("login");
+      return;
+    }
+  }
   const sharedListDialog = document.querySelector("#shared-list-dialog");
   if (sharedListDialog?.open) sharedListDialog.close();
   void stopPlaybackLease();
@@ -4367,6 +5170,10 @@ async function openDetails(key) {
   document.querySelector("#dialog-type").textContent = `${film.type} · ${film.genres.join(" · ")}`;
   document.querySelector("#dialog-meta").textContent = `${film.year || "—"}  ·  ★ ${film.rating}`;
   document.querySelector("#dialog-description").textContent = film.description || "Ehhez a címhez még nincs magyar leírás.";
+  renderDialogMatch(film);
+  renderSimilarTitles(film);
+  renderDialogCredits();
+  renderDialogProviders(null);
   const seasonSection = document.querySelector("#dialog-seasons");
   const seasonList = document.querySelector("#dialog-season-list");
   seasonSection.hidden = true;
@@ -4377,7 +5184,8 @@ async function openDetails(key) {
     ? `linear-gradient(90deg,rgba(23,25,32,.2),rgba(23,25,32,.3)),url("${backdrop}")`
     : "";
   document.querySelector("#dialog-save").dataset.save = film.key;
-  document.querySelector("#dialog-save").textContent = saved.has(key) ? "✓ Eltávolítás a saját listámból" : "＋ Saját listámhoz";
+  syncDialogListControls();
+  syncDialogProgressControls();
   const trailerStatus = document.querySelector("#trailer-status");
   const trailerPlay = document.querySelector("#trailer-play");
   const trailerFrame = document.querySelector("#trailer-frame");
@@ -4394,11 +5202,14 @@ async function openDetails(key) {
   document.querySelector("#review-form").hidden = true;
   document.querySelector("#review-login-note").hidden = true;
   document.querySelector("#review-error").hidden = true;
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
 
   const [detailResult, videoLinksResult, reviewsResult] = await Promise.allSettled([
     requestApi(`/details/${encodeURIComponent(film.mediaType)}/${encodeURIComponent(film.tmdbId)}`),
-    requestApi(`/video-links/${encodeURIComponent(film.mediaType)}/${encodeURIComponent(film.tmdbId)}${film.mediaType === "tv" ? "?scope=title" : ""}`),
+    currentUser
+      ? requestApi(`/video-links/${encodeURIComponent(film.mediaType)}/${encodeURIComponent(film.tmdbId)}${film.mediaType === "tv" ? "?scope=title" : ""}`)
+      : Promise.resolve({ links: [] }),
     requestApi(`/reviews/${encodeURIComponent(film.mediaType)}/${encodeURIComponent(film.tmdbId)}`)
   ]);
   if (sequence !== detailsSequence) return;
@@ -4433,8 +5244,13 @@ async function openDetails(key) {
         : "";
     }
     if (details.genres.length) {
+      film.genres = details.genres;
       document.querySelector("#dialog-type").textContent = `${film.type} · ${details.genres.join(" · ")}`;
+      renderDialogMatch(film);
+      renderSimilarTitles(film);
     }
+    renderDialogCredits(details);
+    renderDialogProviders(details.watchProviders);
     if (details.overview) document.querySelector("#dialog-description").textContent = details.overview;
     if (film.mediaType === "tv" && details.seasons?.length) {
       for (const season of details.seasons) {
@@ -4666,15 +5482,59 @@ async function loadMoreResults() {
 }
 
 document.addEventListener("click", async (event) => {
-  const target = event.target.closest("[data-view], [data-genre], [data-save], [data-details], [data-scroll], [data-card-open], [data-continue-watch], [data-retry], [data-load-more], [data-catalog-page], [data-auth-mode], [data-open-admin], [data-profile-action], [data-settings-tab], [data-theme], [data-random-pick]");
+  const target = event.target.closest("[data-view], [data-genre], [data-mood], [data-save], [data-details], [data-scroll], [data-card-open], [data-continue-watch], [data-remove-continue], [data-clear-filter], [data-clear-all-filters], [data-copy-filter-link], [data-save-filter-preset], [data-apply-preset], [data-delete-preset], [data-clear-presets], [data-resume-details], [data-saved-summary-filter], [data-review-open], [data-review-delete], [data-retry], [data-load-more], [data-catalog-page], [data-auth-mode], [data-open-admin], [data-profile-action], [data-settings-tab], [data-theme], [data-taste-genre], [data-random-pick], [data-open-picker], [data-pick-again], [data-pick-details]");
   if (!target) return;
   if (target.dataset.settingsTab) {
     openSettingsDialog(target.dataset.settingsTab);
   } else if (target.dataset.theme) {
     settings.theme = target.dataset.theme;
     saveSettings();
+  } else if (target.dataset.tasteGenre) {
+    const genre = target.dataset.tasteGenre;
+    if (!tasteGenres.includes(genre)) return;
+    const favoriteGenres = new Set(settings.favoriteGenres || []);
+    if (favoriteGenres.has(genre)) favoriteGenres.delete(genre);
+    else favoriteGenres.add(genre);
+    settings.favoriteGenres = [...favoriteGenres];
+    saveSettings();
+    if (homeLoaded) render();
+  } else if (target.dataset.removeContinue) {
+    await removeWatchProgressItem(target.dataset.removeContinue);
+  } else if (target.dataset.clearFilter) {
+    clearSingleFilter(target.dataset.clearFilter);
+  } else if (target.hasAttribute("data-clear-all-filters")) {
+    resetFiltersAndSearch();
+  } else if (target.hasAttribute("data-copy-filter-link")) {
+    await copyFilterLink();
+  } else if (target.hasAttribute("data-save-filter-preset")) {
+    openFilterPresetDialog();
+  } else if (target.dataset.applyPreset) {
+    applyFilterPreset(target.dataset.applyPreset);
+  } else if (target.dataset.deletePreset) {
+    deleteFilterPreset(target.dataset.deletePreset);
+  } else if (target.hasAttribute("data-clear-presets")) {
+    clearFilterPresets();
+  } else if (target.dataset.resumeDetails) {
+    const key = target.dataset.resumeDetails;
+    dialog.close();
+    await resumeWatchProgress(key);
+  } else if (target.dataset.savedSummaryFilter) {
+    document.querySelector("#watchlist-filter").value = target.dataset.savedSummaryFilter;
+    render();
+  } else if (target.dataset.reviewOpen) {
+    openReviewTitle(target.dataset.reviewOpen);
+  } else if (target.dataset.reviewDelete) {
+    await deleteMyReview(target.dataset.reviewDelete);
   } else if (target.dataset.continueWatch) {
     await resumeWatchProgress(target.dataset.continueWatch);
+  } else if (target.hasAttribute("data-open-picker")) {
+    openMoviePicker();
+  } else if (target.hasAttribute("data-pick-again")) {
+    renderMoviePick();
+  } else if (target.dataset.pickDetails) {
+    const key = target.dataset.pickDetails;
+    document.querySelector("#pick-dialog")?.close();
+    await openDetails(key);
   } else if (target.hasAttribute("data-random-pick")) {
     const candidates = getVisibleFilms();
     if (!candidates.length) {
@@ -4689,6 +5549,8 @@ document.addEventListener("click", async (event) => {
     document.querySelector("#profile-button").setAttribute("aria-expanded", "false");
     if (target.dataset.profileAction === "saved" || target.dataset.profileAction === "history") {
       navigateToView(target.dataset.profileAction);
+    } else if (target.dataset.profileAction === "reviews") {
+      openMyReviewsDialog();
     } else if (target.dataset.profileAction === "requests") {
       if (!currentUser) {
         showToast("Kérések küldéséhez jelentkezz be.");
@@ -4759,6 +5621,9 @@ document.addEventListener("click", async (event) => {
   } else if (target.dataset.genre) {
     genre = target.dataset.genre;
     render();
+  } else if (target.dataset.mood) {
+    mood = mood === target.dataset.mood ? "all" : target.dataset.mood;
+    render();
   } else if (target.dataset.save) {
     event.stopPropagation();
     toggleSaved(target.dataset.save);
@@ -4824,7 +5689,7 @@ searchInput.addEventListener("input", () => {
     return;
   }
   document.querySelector("#empty-state h2").textContent = "Most nincs találat";
-  document.querySelector("#empty-state p").textContent = "Próbálj másik címet vagy műfajt keresni.";
+  document.querySelector("#empty-state p").textContent = "Próbálj másik címet, műfajt vagy hangulatot keresni.";
   searchTimer = setTimeout(() => {
     if (searchRecent) searchRecent.hidden = true;
     searchTitles(query, searchSequence);
@@ -4836,28 +5701,7 @@ searchInput.addEventListener("change", () => {
 });
 
 document.querySelector("#clear-filters").addEventListener("click", () => {
-  genre = "all";
-  query = "";
-  view = "discover";
-  searchInput.value = "";
-  document.querySelector("#watchlist-filter").value = "all";
-  document.querySelector("#catalog-type-filter").value = "all";
-  document.querySelector("#catalog-rating-filter").value = "0";
-  document.querySelector("#catalog-sort").value = "recent";
-  document.querySelector("#catalog-year-filter").value = "all";
-  searchResults = null;
-  searchPage = 1;
-  searchTotalPages = 1;
-  searchTotalResults = 0;
-  searchSequence++;
-  clearTimeout(searchTimer);
-  if (searchRecent) searchRecent.hidden = true;
-  if (!homeLoaded) loadHome();
-  else {
-    apiError = null;
-    render();
-  }
-  searchInput.focus();
+  resetFiltersAndSearch({ focusSearch: true });
 });
 document.querySelector("#watchlist-filter").addEventListener("change", render);
 document.querySelector("#catalog-sort").addEventListener("change", render);
@@ -4875,7 +5719,20 @@ document.querySelector("#watch-season-toggle")?.addEventListener("click", toggle
 document.addEventListener("change", (event) => {
   const select = event.target.closest("[data-watchlist-status]");
   if (select) void updateWatchlistStatus(select.dataset.watchlistStatus, select.value);
+  if (event.target.closest("#dialog-status") && detailsFilm) {
+    void updateWatchlistStatus(detailsFilm.key, event.target.value);
+  }
+  if (event.target.closest("#pick-dialog select, #pick-dialog input")) {
+    renderMoviePick();
+  }
 });
+document.querySelector("#close-pick-dialog")?.addEventListener("click", () => document.querySelector("#pick-dialog").close());
+document.querySelector("#filter-preset-form")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveFilterPresetFromForm();
+});
+document.querySelector("#close-filter-preset-dialog")?.addEventListener("click", () => document.querySelector("#filter-preset-dialog")?.close());
+document.querySelector("#cancel-filter-preset")?.addEventListener("click", () => document.querySelector("#filter-preset-dialog")?.close());
 document.querySelector("#close-dialog").addEventListener("click", () => dialog.close());
 document.addEventListener("error", (event) => {
   const image = event.target;
@@ -4888,6 +5745,16 @@ document.addEventListener("error", (event) => {
   }
   if (image.id === "hero-image") {
     image.hidden = true;
+    return;
+  }
+  if (image.matches(".provider-logo")) {
+    image.hidden = true;
+    return;
+  }
+  const dailyArt = image.closest(".daily-pick-art");
+  if (dailyArt) {
+    image.remove();
+    dailyArt.classList.add("is-placeholder");
     return;
   }
   if (!image.matches(".poster-image")) return;
@@ -4991,9 +5858,13 @@ document.querySelector("#watch-source-list").addEventListener("click", (event) =
 document.querySelector("#trailer-play").addEventListener("click", (event) => {
   const key = event.currentTarget.dataset.trailerKey;
   if (!/^[A-Za-z0-9_-]{11}$/.test(key || "")) return;
-  playVideoSource("youtube", `https://www.youtube-nocookie.com/embed/${key}`);
+  playVideoSource("youtube", `https://www.youtube-nocookie.com/embed/${key}`, 0, "auto", true);
 });
 document.querySelector("#title-video-links").addEventListener("click", (event) => {
+  if (event.target.closest("[data-video-login]")) {
+    openAuthDialog("login");
+    return;
+  }
   const button = event.target.closest("[data-video-source-type]");
   if (button) {
     playVideoSource(
@@ -5027,10 +5898,15 @@ document.querySelector("#tv-device-list").addEventListener("click", async (event
   }
 });
 document.querySelector("#close-auth-dialog").addEventListener("click", () => document.querySelector("#auth-dialog").close());
+document.querySelector("#auth-dialog").addEventListener("close", () => {
+  if (!document.querySelector("#auth-dialog").open) pendingPlaybackAction = null;
+});
 document.querySelector("#close-settings-dialog").addEventListener("click", () => document.querySelector("#settings-dialog").close());
 document.querySelector("#close-recap-dialog").addEventListener("click", () => document.querySelector("#recap-dialog").close());
 document.querySelector("#close-shortcuts-dialog")?.addEventListener("click", () => document.querySelector("#shortcuts-dialog").close());
 document.querySelector("#close-requests-dialog").addEventListener("click", () => document.querySelector("#requests-dialog").close());
+document.querySelector("#close-my-reviews-dialog")?.addEventListener("click", () => document.querySelector("#my-reviews-dialog").close());
+document.querySelector("#my-reviews-search")?.addEventListener("input", renderMyReviews);
 document.querySelector("#dialog-share")?.addEventListener("click", shareCurrentTitle);
 document.querySelector("#dialog-copy-title")?.addEventListener("click", async () => {
   if (!detailsFilm) return;
@@ -5053,10 +5929,21 @@ const paletteCommands = [
     if (candidates.length) void openDetails(candidates[Math.floor(Math.random() * candidates.length)].key);
     else showToast("A jelenlegi szűrőkkel nincs választható cím.");
   } },
+  { label: "Ma estére választó", detail: "Hangulat, típus és pontszám alapján egy cím", keywords: "picker valaszto ma estere hangulat film est", action: () => openMoviePicker() },
+  { label: "Szűrő mentése", detail: "Jelenlegi szűrők elmentése egy kattintásra", keywords: "filter szuro mentes preset", action: () => openFilterPresetDialog() },
+  { label: "Szűrt nézet linkjének másolása", detail: "Aktív szűrők megosztása linkként", keywords: "link szuro masolas megosztas share url", action: () => copyFilterLink() },
+  { label: "Szűrők törlése", detail: "Minden keresés és szűrő visszaállítása", keywords: "filter szuro torles reset", action: () => resetFiltersAndSearch() },
+  { label: "A nap ajánlata", detail: "Mai személyes ajánlat megnyitása", keywords: "napi daily ajanlat nap pick", action: () => {
+    const film = getDailyPickFilm();
+    if (film) void openDetails(film.key);
+    else showToast("A napi ajánlat most nem érhető el.");
+  } },
   { label: "Saját lista", detail: "Mentett címek megnyitása", keywords: "saved lista", action: () => navigateToView("saved") },
+  { label: "Értékeléseim", detail: "Saját értékelések megtekintése és törlése", keywords: "ertekeles review sajat velemeny", action: () => openMyReviewsDialog() },
   { label: "Előzmények", detail: "Legutóbb megnyitott címek", keywords: "history elozo", action: () => navigateToView("history") },
   { label: "Filmek", detail: "Összes film", keywords: "film movies", action: () => navigateToView("movies") },
   { label: "Sorozatok", detail: "Összes sorozat", keywords: "series sorozat tv", action: () => navigateToView("series") },
+  { label: "Ízlés beállítása", detail: "Kedvenc műfajok az ajánlásokhoz", keywords: "izles taste kedvenc mufaj ajanlas", action: () => openSettingsDialog("taste") },
   { label: "Beállítások", detail: "Lejátszás, keresés és megjelenés", keywords: "settings beállítás", action: () => openSettingsDialog() },
   { label: "Adatok exportálása és importálása", detail: "Saját lista biztonsági mentése", keywords: "data backup export import adat mentes", action: () => openSettingsDialog("data") }
 ];
@@ -5144,25 +6031,23 @@ document.querySelector("#export-admin-users")?.addEventListener("click", () => {
 document.querySelector("#refresh-requests").addEventListener("click", loadAdminRequests);
 document.querySelector("#refresh-admin-catalog").addEventListener("click", loadAdminCatalogTitles);
 document.querySelector("#admin-catalog-search").addEventListener("input", renderAdminCatalogTitles);
+function openAdminSection(section) {
+  if (section === "sources") {
+    void openSourceDirectory();
+    return;
+  }
+  showAdminSection(section);
+  if (section === "videos") void loadLocalVideoLibrary();
+  if (section === "reviews") void loadAdminReviews();
+  if (section === "email") void loadAdminEmail();
+  if (section === "audit") void loadAdminAudit();
+}
+
 document.querySelectorAll(".admin-nav-item[data-admin-section]").forEach((button) => {
-  button.addEventListener("click", () => {
-    const section = button.dataset.adminSection;
-    if (section === "sources") {
-      void openSourceDirectory();
-      return;
-    }
-    showAdminSection(section);
-    if (section === "reviews") void loadAdminReviews();
-    if (section === "email") void loadAdminEmail();
-    if (section === "audit") void loadAdminAudit();
-  });
+  button.addEventListener("click", () => openAdminSection(button.dataset.adminSection));
 });
 document.querySelectorAll("[data-admin-jump]").forEach((button) => {
-  button.addEventListener("click", () => {
-    const section = button.dataset.adminJump;
-    showAdminSection(section);
-    if (section === "audit") void loadAdminAudit();
-  });
+  button.addEventListener("click", () => openAdminSection(button.dataset.adminJump));
 });
 document.querySelector("#refresh-admin-email")?.addEventListener("click", () => void loadAdminEmail());
 document.querySelector("#refresh-admin-audit")?.addEventListener("click", () => void loadAdminAudit());
@@ -5223,6 +6108,66 @@ document.querySelector("#admin-email-broadcast-form")?.addEventListener("submit"
     submit.textContent = "Hírlevél elküldése";
   }
 });
+document.querySelector("#local-video-upload-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const file = document.querySelector("#local-video-file").files[0];
+  if (!file) return localVideoStatus("Válassz egy videófájlt.");
+  if (file.size < 1 || file.size > localVideoMaxBytes) {
+    return localVideoStatus(`A fájl nem lehet üres, és legfeljebb ${(localVideoMaxBytes / 1024 ** 3).toFixed(1)} GB lehet.`);
+  }
+  const button = document.querySelector("#local-video-upload-submit");
+  const progress = document.querySelector("#local-video-progress");
+  button.disabled = true;
+  progress.value = 0;
+  progress.hidden = false;
+  localVideoStatus("Feltöltés indítása…");
+  try {
+    await uploadLocalVideo(file);
+    form.reset();
+    localVideoStatus("A videó feltöltése kész; a lejátszólink megosztható.");
+    await loadLocalVideoLibrary();
+  } catch (error) {
+    localVideoStatus(`A feltöltés nem sikerült: ${error.message}`);
+    console.error("Saját videó feltöltése sikertelen:", error);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.querySelector("#local-video-refresh").addEventListener("click", () => loadLocalVideoLibrary());
+document.querySelector("#local-video-more").addEventListener("click", () => loadLocalVideoLibrary(false));
+document.querySelector("#local-video-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-copy-local-video], [data-attach-local-video], [data-delete-local-video]");
+  if (!button) return;
+  const id = button.dataset.copyLocalVideo || button.dataset.attachLocalVideo || button.dataset.deleteLocalVideo;
+  button.disabled = true;
+  try {
+    if (button.dataset.copyLocalVideo) {
+      await navigator.clipboard.writeText(new URL(`/player?v=${encodeURIComponent(id)}`, window.location.origin).href);
+      localVideoStatus("A lejátszólinket kimásoltad; a megtekintéshez bejelentkezés szükséges.");
+    } else if (button.dataset.attachLocalVideo) {
+      await attachLocalVideoToTitle(id);
+      const refreshed = await loadAdminVideoLinks();
+      localVideoStatus(refreshed
+        ? "A videót hozzáadtad a kiválasztott adatlaphoz."
+        : "A videót hozzáadtad, de a forráslista frissítése nem sikerült.");
+    } else {
+      if (!window.confirm("Biztosan végleg törlöd ezt a videófájlt?")) return;
+      const result = await requestApi(`/admin/local-videos/${encodeURIComponent(id)}`, { method: "DELETE" });
+      localVideoStatus(result.cleanupPending
+        ? "A videó törölve, de egy ideiglenes fájl a szerveren maradt; ellenőrizd a szervernaplót."
+        : result.fileMissing ? "A fájl már hiányzott; a nyilvántartása törölve." : "A videófájl törölve.");
+      await loadLocalVideoLibrary();
+    }
+  } catch (error) {
+    localVideoStatus(`A művelet nem sikerült: ${error.message}`);
+    console.error("Saját videó művelet sikertelen:", error);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 document.querySelector("#refresh-source-directory").addEventListener("click", loadSourceDirectory);
 document.querySelector("#load-more-source-directory").addEventListener("click", (event) => {
   event.currentTarget.disabled = true;
@@ -5799,7 +6744,7 @@ document.querySelectorAll("[data-setting]").forEach((input) => {
     saveSettings();
     if (input.dataset.setting === "searchAsYouType") {
       document.querySelector("#empty-state h2").textContent = "Most nincs találat";
-      document.querySelector("#empty-state p").textContent = "Próbálj másik címet vagy műfajt keresni.";
+      document.querySelector("#empty-state p").textContent = "Próbálj másik címet, műfajt vagy hangulatot keresni.";
       if (query && settings.searchAsYouType) searchTitles(query, ++searchSequence);
       else if (query) {
         searchResults = null;
@@ -5811,6 +6756,16 @@ document.querySelectorAll("[data-setting]").forEach((input) => {
     }
   });
 });
+async function resumeAfterLogin(action) {
+  if (action?.type === "movie") {
+    await openDetails(action.key);
+  } else if (action?.type === "episode") {
+    await openWatchView(action.film, action.seasonNumber, action.episodeNumber);
+  } else if (dialog.open && detailsFilm) {
+    await openDetails(detailsFilm.key);
+  }
+}
+
 document.querySelector("#auth-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const email = document.querySelector("#auth-email").value.trim();
@@ -5837,11 +6792,14 @@ document.querySelector("#auth-form").addEventListener("submit", async (event) =>
       body: JSON.stringify({ email, password, turnstileToken })
     });
     currentUser = result.user;
+    const action = pendingPlaybackAction;
+    pendingPlaybackAction = null;
     document.querySelector("#auth-dialog").close();
     document.querySelector("#auth-form").reset();
     updateAccountUi();
     await loadPersonalState();
     render();
+    await resumeAfterLogin(action);
     showToast("Sikeres belépés.");
     if (tvPairRequestedAfterLogin) {
       tvPairRequestedAfterLogin = false;
@@ -5882,9 +6840,12 @@ document.querySelector("#auth-passkey").addEventListener("click", async () => {
       body: JSON.stringify({ challengeId: result.challengeId, credential })
     });
     currentUser = login.user;
+    const action = pendingPlaybackAction;
+    pendingPlaybackAction = null;
     document.querySelector("#auth-dialog").close();
     updateAccountUi();
     await loadPersonalState();
+    await resumeAfterLogin(action);
     showToast("Passkeyvel beléptél.");
   } catch (error) {
     errorElement.hidden = false;
@@ -6226,22 +7187,26 @@ document.querySelector("#media-link-form").addEventListener("submit", async (eve
   const episodeNumber = isEpisodeLink ? Number(document.querySelector("#media-episode").value) : null;
   try {
     const url = document.querySelector("#media-source-url").value.trim();
-    if (isEpisodeLink && new URL(url).origin === window.location.origin) {
-      throw new Error("Az epizódlink nem mutathat erre az oldalra.");
+    if (isLocalVideoPlayer(url)) {
+      await attachLocalVideoToTitle(new URL(url, window.location.origin).searchParams.get("v"));
+    } else {
+      if (isEpisodeLink && new URL(url).origin === window.location.origin) {
+        throw new Error("Az epizódlink nem mutathat erre az oldalra.");
+      }
+      await requestApi("/admin/video-links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mediaType: selectedMediaTitle.mediaType,
+          tmdbId: selectedMediaTitle.tmdbId,
+          title: selectedMediaTitle.title,
+          ...(isEpisodeLink ? { seasonNumber, episodeNumber } : {}),
+          label: document.querySelector("#media-source-label").value.trim() || inferVideoSourceLabel(url) || "Megtekintés",
+          adblockMode: document.querySelector("#media-adblock-mode").value,
+          url
+        })
+      });
     }
-    await requestApi("/admin/video-links", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        mediaType: selectedMediaTitle.mediaType,
-        tmdbId: selectedMediaTitle.tmdbId,
-        title: selectedMediaTitle.title,
-        ...(isEpisodeLink ? { seasonNumber, episodeNumber } : {}),
-        label: document.querySelector("#media-source-label").value.trim() || inferVideoSourceLabel(url) || "Megtekintés",
-        adblockMode: document.querySelector("#media-adblock-mode").value,
-        url
-      })
-    });
     document.querySelector("#media-source-url").value = "";
     document.querySelector("#media-source-label").value = "";
     document.querySelector("#media-source-label").dataset.manual = "false";
@@ -6334,6 +7299,14 @@ searchRecent?.addEventListener("click", (event) => {
 document.addEventListener("pointerdown", (event) => {
   if (searchRecent && !event.target.closest(".search-wrap")) searchRecent.hidden = true;
 });
+document.addEventListener("pointerover", (event) => {
+  const card = event.target.closest?.("[data-card-open]");
+  if (card) scheduleFilmDetailsPrefetch(card.dataset.cardOpen);
+});
+document.addEventListener("focusin", (event) => {
+  const card = event.target.closest?.("[data-card-open]");
+  if (card) scheduleFilmDetailsPrefetch(card.dataset.cardOpen);
+});
 
 document.addEventListener("keydown", (event) => {
   const profileMenu = document.querySelector("#profile-menu");
@@ -6352,6 +7325,14 @@ document.addEventListener("keydown", (event) => {
     const candidates = getVisibleFilms();
     if (candidates.length) void openDetails(candidates[Math.floor(Math.random() * candidates.length)].key);
     else showToast("A jelenlegi szűrőkkel nincs választható cím.");
+    return;
+  }
+  if (event.key.toLocaleLowerCase("hu") === "m" &&
+      !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) &&
+      !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    openMoviePicker();
     return;
   }
   if (event.key.toLocaleLowerCase("hu") === "s" &&
@@ -6401,14 +7382,20 @@ if (location.hash === "#list") view = "saved";
 else if (location.hash === "#movies") view = "movies";
 else if (location.hash === "#series") view = "series";
 else if (location.hash === "#history") view = "history";
+const linkedFilters = restoreFiltersFromUrl();
 const tvConnectionRoute = location.pathname.replace(/\/+$/, "") === "/tv";
 if (tvConnectionRoute) document.body.classList.add("tv-connect-mode");
 setupCustomCursor();
 saveSettings();
 saveList();
-loadHome();
-if (tvConnectionRoute) void initializeTvConnectionRoute();
-else void loadAccountState();
+const startupHome = loadHome();
+if (linkedFilters?.query && ["discover", "movies", "series"].includes(linkedFilters.view)) {
+  const linkedQuery = linkedFilters.query;
+  startupHome.then(() => {
+    if (query === linkedQuery) searchTitles(linkedQuery, ++searchSequence);
+  });
+}
+startupAccountState = tvConnectionRoute ? initializeTvConnectionRoute() : loadAccountState();
 updateAccountUi();
 
 function applyAuthQueryParameters() {
@@ -6487,6 +7474,37 @@ async function registerPasskey() {
   }
 }
 
+function renderRecapGenreMap(breakdown = []) {
+  const container = document.querySelector("#recap-genre-map");
+  if (!container) return;
+  container.replaceChildren();
+  if (!breakdown.length) {
+    const empty = document.createElement("p");
+    empty.className = "recap-genre-empty";
+    empty.textContent = "Még nincs elég adat a műfajtérképhez. Nyiss meg vagy ments el néhány címet.";
+    container.append(empty);
+    return;
+  }
+  const maxCount = Math.max(...breakdown.map((entry) => entry.count), 1);
+  for (const entry of breakdown) {
+    const row = document.createElement("div");
+    row.className = "recap-genre-row";
+    const name = document.createElement("span");
+    name.className = "recap-genre-name";
+    name.textContent = entry.genre;
+    const track = document.createElement("span");
+    track.className = "recap-genre-track";
+    const fill = document.createElement("span");
+    fill.className = "recap-genre-fill";
+    fill.style.width = `${Math.max(8, Math.round((entry.count / maxCount) * 100))}%`;
+    track.append(fill);
+    const count = document.createElement("strong");
+    count.textContent = `${entry.count} cím · ${entry.share}%`;
+    row.append(name, track, count);
+    container.append(row);
+  }
+}
+
 function openRecap() {
   const recap = window.moviexRecap.summarize({
     history: historyItems,
@@ -6501,6 +7519,7 @@ function openRecap() {
   document.querySelector("#recap-tv-count").textContent = String(recap.tvCount);
   document.querySelector("#recap-top-genre").textContent = recap.topGenre;
   document.querySelector("#recap-recent-title").textContent = recap.recentTitle || "Még nincs";
+  renderRecapGenreMap(recap.genreBreakdown);
   document.querySelector("#recap-dialog").showModal();
 }
 
@@ -6519,7 +7538,8 @@ function resetSettings() {
     searchAsYouType: true,
     reduceMotion: true,
     highContrast: false,
-    theme: "#c5f36b"
+    theme: "#c5f36b",
+    favoriteGenres: []
   });
   saveSettings();
   showToast("A beállítások alaphelyzetbe álltak.");

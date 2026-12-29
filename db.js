@@ -189,6 +189,15 @@ const db = {
           expires_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS uploaded_videos (
+          id TEXT PRIMARY KEY,
+          filename TEXT NOT NULL,
+          extension TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          created_at TEXT NOT NULL,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+        );
+
         CREATE TABLE IF NOT EXISTS media_links (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           media_type TEXT NOT NULL CHECK (media_type IN ('movie', 'tv')),
@@ -539,6 +548,17 @@ const db = {
         PRIMARY KEY (id),
         KEY device_commands_target_idx (device_id, expires_at),
         CONSTRAINT device_commands_device_fk FOREIGN KEY (device_id) REFERENCES paired_devices(device_id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS uploaded_videos (
+        id CHAR(36) NOT NULL PRIMARY KEY,
+        filename VARCHAR(255) NOT NULL,
+        extension VARCHAR(8) NOT NULL,
+        size_bytes BIGINT UNSIGNED NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        created_by BIGINT UNSIGNED NULL,
+        CONSTRAINT uploaded_videos_created_by_fk FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
     await pool.query(`

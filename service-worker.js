@@ -1,8 +1,8 @@
-const CACHE_NAME = "moviex-shell-v57";
-const RUNTIME_CACHE = "moviex-runtime-v57";
+const CACHE_NAME = "moviex-shell-v65";
+const RUNTIME_CACHE = "moviex-runtime-v65";
 const APP_SHELL = [
   "./", "./index.html", "./styles.css", "./app.js", "./icon.svg",
-  "./js/passkey-utils.js", "./js/public-api.js", "./js/video-source-policy.js", "./js/tv-platform.js", "./js/recap.js", "./js/catalog-filter.js",
+  "./js/passkey-utils.js", "./js/public-api.js", "./js/video-source-policy.js", "./js/tv-platform.js", "./js/recap.js", "./js/catalog-filter.js", "./js/catalog-merge.js", "./js/recommendations.js", "./js/library.js",
   "./js/search-history.js", "./js/list-backup.js",
   "./js/maintenance.js", "./js/site-announcements.js",
   "./js/turnstile.js", "./js/support-chat-widget.js", "./js/support-chat.js", "./js/support-chat.css"
@@ -23,6 +23,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || new URL(event.request.url).origin !== self.location.origin) return;
   const requestedPath = new URL(event.request.url).pathname;
+  if (requestedPath === "/player" || requestedPath.startsWith("/local-video/")) return;
   const shellRequest = requestedPath === "/" || requestedPath === "/tv" || APP_SHELL.some((path) =>
     path !== "./" && requestedPath.endsWith(path.replace("./", ""))
   );

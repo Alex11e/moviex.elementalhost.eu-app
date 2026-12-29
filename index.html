@@ -20,6 +20,9 @@
     <script src="./js/tv-platform.js" defer></script>
     <script src="./js/recap.js" defer></script>
     <script src="./js/catalog-filter.js" defer></script>
+    <script src="./js/catalog-merge.js" defer></script>
+    <script src="./js/recommendations.js" defer></script>
+    <script src="./js/library.js" defer></script>
     <script src="./js/search-history.js" defer></script>
     <script src="./js/list-backup.js" defer></script>
     <script src="./js/turnstile.js" defer></script>
@@ -66,6 +69,7 @@
         </div>
         <button type="button" class="profile-menu-item" data-profile-action="recap"><span aria-hidden="true">★</span> 2026 Recap</button>
         <button type="button" class="profile-menu-item" data-profile-action="history"><span aria-hidden="true">◧</span> Előzmények</button>
+        <button type="button" class="profile-menu-item" data-profile-action="reviews"><span aria-hidden="true">✎</span> Értékeléseim</button>
         <button type="button" class="profile-menu-item" id="profile-pair-device" data-profile-action="pair-device" hidden><span aria-hidden="true">▣</span> TV összekapcsolása</button>
         <button type="button" class="profile-menu-item" id="profile-tv-devices" data-profile-action="tv-devices" hidden><span aria-hidden="true">▣</span> TV-k és vezérlés</button>
         <button type="button" class="profile-menu-item" id="profile-passkey-link" data-profile-action="register-passkey" hidden><span aria-hidden="true">◎</span> Passkey hozzáadása</button>
@@ -94,12 +98,18 @@
           <div class="hero-actions">
             <button class="button button-primary" id="hero-details" disabled><span aria-hidden="true">▶</span> Részletek</button>
             <button class="button button-quiet" id="hero-save" disabled>＋ Saját listámhoz</button>
+            <button class="button button-quiet" id="hero-pick" type="button" data-open-picker>🎲 Ma estére</button>
           </div>
         </div>
         <div class="hero-art" role="img" aria-label="Kiemelt film képe">
           <img id="hero-image" alt="" hidden>
           <div class="planet"></div><div class="horizon"></div><div class="hero-art-caption">TRENDING · TMDB</div>
         </div>
+      </section>
+
+      <section class="daily-pick" id="daily-pick" aria-labelledby="daily-pick-title" hidden>
+        <div class="row-heading"><div><h2 id="daily-pick-title">A nap ajánlata neked</h2><p>Minden nap egy új cím az ízlésed és a katalógus alapján</p></div></div>
+        <div class="daily-pick-card" id="daily-pick-card"></div>
       </section>
 
       <section class="continue-watching" id="continue-watching" aria-labelledby="continue-watching-title" hidden>
@@ -110,6 +120,15 @@
       <section class="browse-bar" aria-label="Böngészési kategóriák">
         <div><p class="eyebrow">JÓ ESTÉT!</p><h2 id="page-title">Mit néznél ma?</h2></div>
         <div class="browse-options">
+          <div class="mood-chips" id="mood-chips" role="group" aria-label="Hangulat szerinti szűrés">
+            <span class="mood-picker-label">Hangulat</span>
+            <button type="button" class="mood-chip" data-mood="thrilling">🕯️ Feszült este</button>
+            <button type="button" class="mood-chip" data-mood="funny">😄 Kacagjunk</button>
+            <button type="button" class="mood-chip" data-mood="adventure">🧭 Nagy kaland</button>
+            <button type="button" class="mood-chip" data-mood="thoughtful">🎭 Elgondolkodtató</button>
+            <button type="button" class="mood-chip" data-mood="romantic">🌙 Romantikus est</button>
+            <button type="button" class="mood-chip" data-mood="family">🍿 Kicsiknek is</button>
+          </div>
           <div class="genre-chips" aria-label="Műfaj szűrése">
             <button class="chip is-selected" data-genre="all">Minden</button>
             <button class="chip" data-genre="Sci-fi">Sci-fi</button>
@@ -172,6 +191,7 @@
             <label for="catalog-sort">Rendezés</label>
             <select id="catalog-sort">
               <option value="recent">Alapértelmezett</option>
+              <option value="match">Egyezés szerint</option>
               <option value="title">Cím szerint</option>
               <option value="rating">Értékelés szerint</option>
               <option value="year">Megjelenés szerint</option>
@@ -182,6 +202,10 @@
         </div>
       </section>
 
+      <div class="active-filters" id="active-filters" aria-label="Aktív szűrők" aria-live="polite" hidden></div>
+      <div class="filter-presets" id="filter-presets" aria-label="Mentett szűrők" hidden></div>
+      <section class="saved-summary" id="saved-summary" aria-label="Saját lista állapota" hidden></section>
+
       <div id="catalog" aria-live="polite"></div>
       <section class="api-state" id="api-state" role="status" aria-live="polite" hidden>
         <h2 id="api-state-title">Betöltés…</h2>
@@ -191,7 +215,7 @@
       <section class="empty-state" id="empty-state" hidden>
         <span class="empty-icon" aria-hidden="true">⌕</span>
         <h2>Most nincs találat</h2>
-        <p>Próbálj másik címet vagy műfajt keresni.</p>
+        <p>Próbálj másik címet, műfajt vagy hangulatot keresni.</p>
         <button class="button button-quiet" id="clear-filters">Szűrők törlése</button>
       </section>
     </main>
@@ -209,7 +233,22 @@
         <p class="eyebrow" id="dialog-type"></p>
         <h2 id="dialog-title"></h2>
         <p class="dialog-meta" id="dialog-meta"></p>
+        <p class="dialog-match" id="dialog-match" hidden></p>
         <p id="dialog-description"></p>
+        <section class="dialog-providers" id="dialog-providers" aria-labelledby="dialog-providers-title" hidden>
+          <h3 id="dialog-providers-title">Hol nézhető?</h3>
+          <div id="dialog-provider-list"></div>
+          <a class="dialog-provider-link" id="dialog-provider-link" target="_blank" rel="noreferrer noopener" hidden>Elérhetőség megnyitása a TMDB-n ↗</a>
+          <p class="dialog-provider-note" id="dialog-provider-note"></p>
+        </section>
+        <section class="dialog-cast" id="dialog-cast" aria-labelledby="dialog-cast-title" hidden>
+          <h3 id="dialog-cast-title">Szereplők és alkotók</h3>
+          <div class="cast-list" id="dialog-cast-list"></div>
+        </section>
+        <section class="dialog-similar" id="dialog-similar" aria-labelledby="dialog-similar-title" hidden>
+          <h3 id="dialog-similar-title">Hasonló címek</h3>
+          <div class="similar-list" id="dialog-similar-list"></div>
+        </section>
         <section class="dialog-seasons" id="dialog-seasons" aria-label="Évadok" hidden>
           <h3>Sorozat évadjai</h3>
           <div id="dialog-season-list"></div>
@@ -228,6 +267,15 @@
           <p class="trailer-note">A külső webhelyek beágyazását a szolgáltató letilthatja. A tartalmat a külső forrás szolgáltatja; csak olyan videót adj hozzá, amelynek megosztására jogosult vagy.</p>
         </section>
         <button class="button button-primary" id="dialog-save">＋ Saját listámhoz</button>
+        <label class="dialog-status" id="dialog-status-wrap" hidden>
+          <span>Állapot a listámon</span>
+          <select id="dialog-status" aria-label="Állapot a saját listámban">
+            <option value="want-to-watch">Megnézendő</option>
+            <option value="watching">Elkezdtem</option>
+            <option value="watched">Megnéztem</option>
+          </select>
+        </label>
+        <button class="button button-primary" id="dialog-continue" type="button" hidden>▶ Folytatás</button>
         <button class="button button-quiet" id="dialog-share" type="button">Megosztás</button>
         <button class="button button-quiet" id="dialog-copy-title" type="button">Cím másolása</button>
         <button class="button button-quiet" id="dialog-send-tv" type="button" hidden>Lejátszás TV-n</button>
@@ -424,11 +472,79 @@
           <div><dt><kbd>?</kbd></dt><dd>Gyorsbillentyűk megnyitása</dd></div>
           <div><dt><kbd>Ctrl/⌘ K</kbd></dt><dd>Parancspaletta megnyitása</dd></div>
           <div><dt><kbd>R</kbd></dt><dd>Véletlen cím a jelenlegi találatokból</dd></div>
+          <div><dt><kbd>M</kbd></dt><dd>„Ma estére” választó megnyitása</dd></div>
           <div><dt><kbd>S</kbd></dt><dd>A fókuszált cím mentése / eltávolítása</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Profilmenü vagy párbeszédpanel bezárása</dd></div>
           <div><dt><kbd>Nyilak</kbd></dt><dd>Navigáció a címkártyák között</dd></div>
         </dl>
       </div>
+    </dialog>
+
+    <dialog id="pick-dialog" class="settings-dialog pick-dialog" aria-labelledby="pick-title">
+      <button class="dialog-close" id="close-pick-dialog" aria-label="Választó bezárása">×</button>
+      <div class="settings-content">
+        <p class="eyebrow">MOVIEX · MA ESTÉRE</p>
+        <h2 id="pick-title">Mit nézzek ma este?</h2>
+        <p class="setting-footnote">Válassz típust, hangulatot és minimum pontszámot. A MovieX szűkíti a kört, majd kiválaszt egy címet a számodra.</p>
+        <div class="pick-controls">
+          <label for="pick-type">Típus
+            <select id="pick-type">
+              <option value="all">Film és sorozat</option>
+              <option value="movie">Csak film</option>
+              <option value="tv">Csak sorozat</option>
+            </select>
+          </label>
+          <label for="pick-mood">Hangulat
+            <select id="pick-mood">
+              <option value="all">Bármilyen hangulat</option>
+              <option value="thrilling">🕯️ Feszült este</option>
+              <option value="funny">😄 Kacagjunk</option>
+              <option value="adventure">🧭 Nagy kaland</option>
+              <option value="thoughtful">🎭 Elgondolkodtató</option>
+              <option value="romantic">🌙 Romantikus est</option>
+              <option value="family">🍿 Kicsiknek is</option>
+            </select>
+          </label>
+          <label for="pick-rating">Minimum értékelés
+            <select id="pick-rating">
+              <option value="0">Bármilyen</option>
+              <option value="6">6 pont</option>
+              <option value="7">7 pont</option>
+              <option value="8">8 pont</option>
+            </select>
+          </label>
+          <div class="pick-toggles">
+            <label class="account-checkbox pick-saved-only">
+              <input type="checkbox" id="pick-saved-only">
+              <span>Csak a saját listámból válassz</span>
+            </label>
+            <label class="account-checkbox pick-saved-only">
+              <input type="checkbox" id="pick-unseen">
+              <span>Csak amit még nem láttam</span>
+            </label>
+          </div>
+        </div>
+        <div class="pick-actions">
+          <button type="button" class="button button-primary" id="pick-submit" data-pick-again>🎲 Válassz nekem egyet</button>
+        </div>
+        <div class="pick-result" id="pick-result" aria-live="polite" hidden></div>
+      </div>
+    </dialog>
+
+    <dialog id="filter-preset-dialog" class="settings-dialog preset-dialog" aria-labelledby="filter-preset-title">
+      <button class="dialog-close" id="close-filter-preset-dialog" aria-label="Szűrő mentése bezárása">×</button>
+      <form class="settings-content" id="filter-preset-form">
+        <p class="eyebrow">MOVIEX · SZŰRŐK</p>
+        <h2 id="filter-preset-title">Szűrő mentése</h2>
+        <p class="setting-footnote">A jelenlegi nézet, szűrők, hangulat és rendezés egy kattintással újra előhívható lesz ezen az eszközön.</p>
+        <label class="preset-name-field" for="filter-preset-name">Szűrő neve
+          <input id="filter-preset-name" type="text" maxlength="40" placeholder="Például: Feszült sci-fi esték" required autocomplete="off">
+        </label>
+        <div class="preset-dialog-actions">
+          <button type="submit" class="button button-primary">Szűrő mentése</button>
+          <button type="button" class="button button-quiet" id="cancel-filter-preset">Mégse</button>
+        </div>
+      </form>
     </dialog>
 
     <dialog id="command-palette" class="command-palette" aria-labelledby="command-palette-title">
@@ -446,6 +562,7 @@
           <button type="button" class="settings-tab is-active" data-settings-tab="playback" role="tab" aria-selected="true">Lejátszás</button>
           <button type="button" class="settings-tab" data-settings-tab="search" role="tab" aria-selected="false">Keresés</button>
           <button type="button" class="settings-tab" data-settings-tab="appearance" role="tab" aria-selected="false">Megjelenés</button>
+          <button type="button" class="settings-tab" data-settings-tab="taste" role="tab" aria-selected="false">Ízlés</button>
           <button type="button" class="settings-tab" data-settings-tab="account" role="tab" aria-selected="false">Fiók</button>
           <button type="button" class="settings-tab" data-settings-tab="data" role="tab" aria-selected="false">Adatok</button>
         </div>
@@ -467,6 +584,34 @@
               <button type="button" data-theme="#b79aff" aria-label="Lila téma"></button>
               <button type="button" data-theme="#ffad66" aria-label="Narancs téma"></button>
             </div>
+          </div>
+        </section>
+        <section class="settings-panel" data-settings-panel="taste" hidden>
+          <div class="taste-profile">
+            <p class="taste-intro">Jelöld be a kedvenc műfajaidat. A kijelölések nagyobb súllyal számítanak a személyes ajánlásokban, a „Ma estére” választóban és az adatlapok egyezési százalékában.</p>
+            <div class="taste-genre-grid" role="group" aria-label="Kedvenc műfajok">
+              <button type="button" class="taste-genre-chip" data-taste-genre="Akció" aria-pressed="false">Akció</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Animáció" aria-pressed="false">Animáció</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Bűnügyi" aria-pressed="false">Bűnügyi</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Családi" aria-pressed="false">Családi</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Dokumentum" aria-pressed="false">Dokumentum</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Dráma" aria-pressed="false">Dráma</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Fantasy" aria-pressed="false">Fantasy</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Gyerek" aria-pressed="false">Gyerek</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Háborús" aria-pressed="false">Háborús</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Horror" aria-pressed="false">Horror</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Kaland" aria-pressed="false">Kaland</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Rejtély" aria-pressed="false">Rejtély</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Romantikus" aria-pressed="false">Romantikus</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Sci-fi" aria-pressed="false">Sci-fi</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Thriller" aria-pressed="false">Thriller</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Történelmi" aria-pressed="false">Történelmi</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="TV-film" aria-pressed="false">TV-film</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Vígjáték" aria-pressed="false">Vígjáték</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Western" aria-pressed="false">Western</button>
+              <button type="button" class="taste-genre-chip" data-taste-genre="Zene" aria-pressed="false">Zene</button>
+            </div>
+            <p class="setting-footnote taste-summary" id="taste-summary">Válassz műfajokat, hogy az ajánlások és az egyezési százalék jobban illeszkedjenek az ízlésedhez.</p>
           </div>
         </section>
         <section class="settings-panel" data-settings-panel="account" hidden>
@@ -567,6 +712,10 @@
         </div>
         <p class="recap-highlight">Legnépszerűbb műfajod: <strong id="recap-top-genre">Még nincs</strong></p>
         <p class="recap-highlight">Legutóbbi cím: <strong id="recap-recent-title">Még nincs</strong></p>
+        <section class="recap-genre-section" aria-labelledby="recap-genre-title">
+          <h3 id="recap-genre-title">Műfajtérképed</h3>
+          <div class="recap-genre-map" id="recap-genre-map"></div>
+        </section>
       </div>
     </dialog>
 
@@ -595,6 +744,18 @@
       </div>
     </dialog>
 
+    <dialog id="my-reviews-dialog" class="settings-dialog my-reviews-dialog" aria-labelledby="my-reviews-title">
+      <button class="dialog-close" id="close-my-reviews-dialog" aria-label="Értékelések bezárása">×</button>
+      <div class="settings-content">
+        <p class="eyebrow">MOVIEX · SAJÁT ÉRTÉKELÉSEK</p>
+        <h2 id="my-reviews-title">Értékeléseim</h2>
+        <p class="my-reviews-summary" id="my-reviews-summary">Betöltés…</p>
+        <label class="sr-only" for="my-reviews-search">Keresés az értékeléseim között</label>
+        <input id="my-reviews-search" type="search" placeholder="Keresés cím vagy hozzászólás alapján…" autocomplete="off">
+        <div class="my-reviews-list" id="my-reviews-list" aria-live="polite"></div>
+      </div>
+    </dialog>
+
     <dialog id="shared-list-dialog" class="settings-dialog shared-list-dialog" aria-labelledby="shared-list-title">
       <button class="dialog-close" id="close-shared-list-dialog" aria-label="Megosztott lista bezárása">×</button>
       <div class="settings-content">
@@ -617,6 +778,7 @@
           </div>
           <nav class="admin-section-nav" aria-label="Admin menüpontok">
             <button type="button" class="admin-nav-item is-active" data-admin-section="overview"><span aria-hidden="true">▦</span><span>Áttekintés</span></button>
+            <button type="button" class="admin-nav-item" data-admin-section="videos"><span aria-hidden="true">▣</span><span>Saját videók</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="accounts"><span aria-hidden="true">◉</span><span>Fiókok</span><b id="admin-nav-user-count">—</b></button>
             <button type="button" class="admin-nav-item" data-admin-section="reviews"><span aria-hidden="true">★</span><span>Értékelések</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="requests"><span aria-hidden="true">✎</span><span>Filmkérések</span></button>
@@ -832,7 +994,7 @@
             <div class="admin-catalog-list" id="admin-catalog-list"></div>
             <section class="catalog-merge-tools" aria-labelledby="catalog-merge-title">
               <h4 id="catalog-merge-title">Duplikált adatlapok összevonása</h4>
-              <p>A már betöltött képes adatlapok mellett a TMDB-n megkeresheted a még be nem töltött filmeket és sorozatokat is. Az automata normalizálja a címeket, kezeli a dátumot és a filmminőség/feltöltő címkéket, az eredeti címet és az egykarakteres elírásokat. A legpontosabb teljes cím-egyezés előnyt élvez a rövid vagy általános címrészlettel szemben. Felismeri a magyar, római számos, S01E02 és 1x02 epizódcímeket, valamint a „sorozat / epizódcím” és „sorozat / 1. fejezet: epizódcím” formátumot. Az epizódcímeket a TMDB évadadataiban ellenőrzi; csak egyetlen egyezést vagy egyértelmű epizódszámot von össze, a bizonytalan találatokat kihagyja. Az epizód nélküli klipek a sorozat adatlapjához kerülnek. Kézi összevonásnál is választhatsz sorozatot filmként importált saját videó céljaként. A kiválasztott képes adatlap marad meg; a másik linkjei, évadjai és felhasználói állapotai átkerülnek hozzá.</p>
+              <p>A már betöltött képes adatlapok mellett a TMDB-n még be nem töltött filmek és sorozatok is kereshetők. Az automata felismeri a dátumokat, minőségjelöléseket, eredeti címeket és az évszámmal megerősített egykarakteres elírásokat. A teljes cím alapján választ, a kétértelmű egyezéseket kihagyja. A magyar, római számos, S01E02 és 1x02 epizódszámokat, valamint a „sorozat / epizódcím” formátumot a sorozat évadadataival is ellenőrzi. Kézi összevonásnál sorozatot is választhatsz filmként importált saját videó céljaként. A képes adatlap marad meg; a másik linkjei, évadjai és felhasználói állapotai átkerülnek hozzá.</p>
               <form id="catalog-merge-form" class="admin-media-search">
                 <label class="catalog-merge-field" for="catalog-merge-target">
                   Megmaradó, képes adatlap
@@ -849,6 +1011,7 @@
                 <button class="button button-quiet" id="catalog-merge-submit" type="submit" disabled>Adatlapok összevonása</button>
               </form>
               <button class="button button-quiet" id="catalog-merge-auto" type="button">Automatikus összevonás</button>
+              <p>Indítás után a szerver automatikusan dolgozik; a lap bezárható. Csak biztonságos egyezéseket von össze, a forrásadatlapok törlődnek. A szerver leállítása vagy újraindítása megszakítja a feladatot.</p>
               <p class="form-error catalog-merge-status" id="catalog-merge-auto-status" role="status" aria-live="polite" hidden></p>
               <form id="catalog-merge-search-form" class="admin-media-search">
                 <label class="sr-only" for="catalog-merge-search-query">Még be nem töltött képes adatlap keresése a TMDB-n</label>
@@ -942,6 +1105,7 @@
               <button id="media-link-submit" class="button button-primary" type="submit">Epizódlink mentése</button>
             </form>
             <div class="media-link-rows" id="media-link-rows"></div>
+            <button type="button" class="button button-quiet" data-admin-jump="videos">Saját videók megnyitása</button>
           </div>
         <section id="source-directory-panel" class="admin-media-manager source-directory-panel" aria-labelledby="source-directory-title" aria-label="Összes forrás">
           <div class="admin-table-heading">
@@ -974,6 +1138,32 @@
             <button class="button button-primary" type="submit">Összes hozzáadása</button>
           </form>
         </section>
+          </section>
+
+          <section class="admin-panel" data-admin-panel="videos" hidden>
+            <header class="admin-panel-head">
+              <div>
+                <p class="eyebrow">VIDEÓTÁR</p>
+                <h3 id="local-video-title">Saját videók</h3>
+                <p>Tölts fel videót, másold ki a lejátszólinkjét, vagy rendeld egy filmhez vagy sorozatepizódhoz.</p>
+              </div>
+              <button type="button" class="button button-quiet" id="local-video-refresh">Frissítés</button>
+            </header>
+            <section class="local-video-library" aria-labelledby="local-video-title">
+              <p>A feltöltött fájlokat a szerver tárolja; a lejátszólink megnyitásához bejelentkezés szükséges. Csak olyan videót tölts fel, amelynek megosztására jogosult vagy. MP4, WebM, MKV és MOV, legfeljebb 10 GB; az MKV és MOV böngészős támogatása változó. A feltöltés végéig maradjon nyitva ez a lap.</p>
+              <form id="local-video-upload-form" class="admin-media-search">
+                <label for="local-video-file">Videófájl
+                  <input id="local-video-file" type="file" accept=".mp4,.webm,.mkv,.mov" required>
+                </label>
+                <button class="button button-primary" id="local-video-upload-submit" type="submit">Videó feltöltése</button>
+              </form>
+              <progress id="local-video-progress" max="100" value="0" hidden></progress>
+              <p id="local-video-status" role="status" aria-live="polite" hidden></p>
+              <p id="local-video-target" aria-live="polite"></p>
+              <button type="button" class="button button-quiet" data-admin-jump="sources">Adatlap és epizód kiválasztása</button>
+              <div id="local-video-list" class="local-video-list"></div>
+              <button type="button" class="button button-quiet" id="local-video-more" hidden>További videók</button>
+            </section>
           </section>
 
           <section class="admin-panel" data-admin-panel="audit" hidden>

@@ -64,3 +64,15 @@ test("invalid adblock modes fall back to automatic detection", () => {
   const result = policy.applyIframePolicy(iframe, "https://videa.hu/player/example", "invalid");
   assert.equal(result.effectiveAdblock, true);
 });
+
+test("local player links require the current origin and an exact video identifier", () => {
+  const policy = createPolicy();
+  const origin = "http://localhost:5173";
+  const id = "550e8400-e29b-41d4-a716-446655440000";
+  assert.equal(policy.isLocalVideoPlayer(`/player?v=${id}`, origin), true);
+  assert.equal(policy.isLocalVideoPlayer(`${origin}/player?v=${id}`, origin), true);
+  assert.equal(policy.isLocalVideoPlayer(`https://other.example/player?v=${id}`, origin), false);
+  assert.equal(policy.isLocalVideoPlayer(`/player?v=${id}&extra=1`, origin), false);
+  assert.equal(policy.isLocalVideoPlayer("/player?v=not-an-id", origin), false);
+  assert.equal(policy.isLocalVideoPlayer(`/admin?v=${id}`, origin), false);
+});
