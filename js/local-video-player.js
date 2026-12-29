@@ -5,6 +5,22 @@
   let player;
   let failed = false;
   let startupController;
+  let lastReportedPosition = -1;
+  let lastReportAt = 0;
+
+  function reportPosition(force = false) {
+    if (!Number.isFinite(video.currentTime) || video.readyState < 1) return;
+    const now = Date.now();
+    const position = Math.max(0, Math.floor(video.currentTime));
+    if (!force && position === lastReportedPosition && now - lastReportAt < 1000) return;
+    lastReportedPosition = position;
+    lastReportAt = now;
+    window.parent.postMessage({
+      type: "moviex-local-video-position",
+      videoId: id,
+      position
+    }, location.origin);
+  }
 
   function show(message) {
     status.textContent = message;
@@ -82,6 +98,10 @@
   }
 
   video.addEventListener("playing", () => { if (!failed) status.hidden = true; });
+  video.addEventListener("loadedmetadata", () => reportPosition(true));
+  video.addEventListener("timeupdate", () => reportPosition());
+  video.addEventListener("seeked", () => reportPosition(true));
+  video.addEventListener("pause", () => reportPosition(true));
   video.addEventListener("waiting", () => { if (!failed) show("A videó átalakítása és betöltése folyamatban van…"); });
   video.addEventListener("error", () => { if (!failed) fail("A videó nem játszható le. Ellenőrizd az FFmpeg telepítését és a fájlt."); });
   window.addEventListener("pagehide", () => {

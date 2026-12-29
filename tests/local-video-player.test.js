@@ -19,6 +19,7 @@ function setup({ audioSupported = true, readiness } = {}) {
     removeAttribute() {},
     load() {}
   };
+  const messages = [];
   class Hls {
     static isSupported() { return true; }
     static DefaultConfig = { fragLoadPolicy: { default: {} } };
@@ -31,17 +32,18 @@ function setup({ audioSupported = true, readiness } = {}) {
   }
   const window = {
     Hls,
+    parent: { postMessage(message, origin) { messages.push({ message, origin }); } },
     addEventListener(name, callback) { events[name] = callback; }
   };
   const context = {
-    window, AbortController, URLSearchParams, location: { search: `?v=${id}` },
+    window, AbortController, URLSearchParams, location: { search: `?v=${id}`, origin: "https://moviex.example" },
     document: { querySelector: (selector) => selector === "#video" ? video : status },
     MediaSource: { isTypeSupported: (type) => !type.startsWith("audio/") || audioSupported },
     fetch: readiness || (async () => ({ ok: true, json: async () => ({ hasAudio: true }) })),
     console
   };
   vm.runInNewContext(source, context);
-  return { events, status, video, Hls };
+  return { events, status, video, Hls, messages };
 }
 
 test("MKV player reports an unsupported audio codec without hiding the error", async () => {
@@ -79,4 +81,17 @@ test("MKV player releases the live stream when the page closes", async () => {
   events.pagehide();
   assert.equal(Hls.instance.destroyed, true);
   assert.equal(video.paused, true);
+});
+
+test("MKV player reports playback position to the parent", async () => {
+  const { events, video, messages } = setup();
+  await new Promise((resolve) => setImmediate(resolve));
+  video.readyState = 1;
+  video.currentTime = 125.9;
+  events["video:timeupdate"]();
+  const reported = messages.at(-1);
+  assert.equal(reported.message.type, "moviex-local-video-position");
+  assert.equal(reported.message.videoId, id);
+  assert.equal(reported.message.position, 125);
+  assert.equal(reported.origin, "https://moviex.example");
 });

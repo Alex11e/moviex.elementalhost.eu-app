@@ -108,6 +108,8 @@ let catalogMergeSearchResults = [];
 let creatingCustomTitle = false;
 let currentPlaybackId = null;
 let currentPlaybackKey = null;
+let latestLocalVideoPosition = null;
+let currentPlaybackContext = null;
 let playbackHeartbeat = null;
 let tvPairPollTimer = null;
 let tvPairingContext = null;
@@ -4659,6 +4661,7 @@ async function beginPlaybackLease(film, seasonNumber = null, episodeNumber = nul
     });
     currentPlaybackId = result.playbackId;
     currentPlaybackKey = key;
+    currentPlaybackContext = { film, season: seasonNumber, episode: episodeNumber };
     trackActivity("watch", `Lejátszó megnyitva: ${film.title}${seasonNumber === null ? "" : ` · ${seasonNumber}. évad · ${episodeNumber}. epizód`}`);
     void syncPlaybackActivity(result.playbackId, film, seasonNumber, episodeNumber, false);
     playbackHeartbeat = setInterval(async () => {
@@ -4689,8 +4692,17 @@ async function syncPlaybackActivity(playbackId, film, season, episode, readPosit
   if (!video && iframe && isLocalVideoPlayer(iframe.src)) {
     video = iframe.contentDocument?.querySelector("video");
   }
-  const position = readPosition && video && video.readyState >= 1 && Number.isFinite(video.currentTime)
-    ? Math.max(0, Math.min(604800, Math.floor(video.currentTime))) : null;
+  const iframeVideoId = iframe?.src
+    ? new URL(iframe.src, window.location.origin).searchParams.get("v")
+    : null;
+  const reportedPosition = latestLocalVideoPosition?.videoId === iframeVideoId
+    ? latestLocalVideoPosition.position
+    : null;
+  const position = readPosition
+    ? (video && video.readyState >= 1 && Number.isFinite(video.currentTime)
+      ? Math.max(0, Math.min(604800, Math.floor(video.currentTime)))
+      : reportedPosition)
+    : null;
   try {
     await requestApi(`/activity/playbacks/${encodeURIComponent(playbackId)}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
@@ -4700,8 +4712,28 @@ async function syncPlaybackActivity(playbackId, film, season, episode, readPosit
     if (error.code !== "playback_not_found" && currentPlaybackId === playbackId) {
       console.warn("A lejátszási állapot megosztása nem sikerült:", error.message);
     }
+
   }
 }
+
+window.addEventListener("message", (event) => {
+  const frames = [
+    document.querySelector("#trailer-frame")?.querySelector("iframe"),
+    document.querySelector("#watch-player-frame")?.querySelector("iframe")
+  ];
+  if (event.origin !== window.location.origin ||
+      !frames.some((iframe) => iframe?.contentWindow === event.source) ||
+      event.data?.type !== "moviex-local-video-position") return;
+  const videoId = event.data.videoId;
+  const position = event.data.position;
+  if (typeof videoId !== "string" || !/^[0-9a-f-]{36}$/i.test(videoId) ||
+      !Number.isSafeInteger(position) || position < 0 || position > 604800) return;
+  latestLocalVideoPosition = { videoId, position };
+  if (currentPlaybackId && currentUser && activityEnabled && currentPlaybackContext) {
+    const { film, season, episode } = currentPlaybackContext;
+    void syncPlaybackActivity(currentPlaybackId, film, season, episode);
+  }
+});
 
 async function stopPlaybackLease() {
   clearInterval(playbackHeartbeat);
@@ -4709,6 +4741,7 @@ async function stopPlaybackLease() {
   const playbackId = currentPlaybackId;
   currentPlaybackId = null;
   currentPlaybackKey = null;
+  currentPlaybackContext = null;
   if (!playbackId || !currentUser) return;
   try {
     await requestApi(`/playbacks/${encodeURIComponent(playbackId)}`, { method: "DELETE" });

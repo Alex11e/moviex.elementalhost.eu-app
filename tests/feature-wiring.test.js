@@ -6,6 +6,14 @@ const vm = require("node:vm");
 
 const root = path.join(__dirname, "..");
 
+test("parent app accepts local video positions and sends them to activity", () => {
+  const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  assert.match(app, /moviex-local-video-position/);
+  assert.match(app, /latestLocalVideoPosition/);
+  assert.match(app, /document\.querySelector\("#watch-player-frame"\)[\s\S]*?\.querySelector\("iframe"\)/);
+  assert.match(app, /currentPlaybackContext/);
+});
+
 test("admin video navigation shows the upload panel and selected target", () => {
   const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
   const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
