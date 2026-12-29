@@ -19,6 +19,25 @@
   let sequence = 0;
   let searchSequence = 0;
   let conversationSignature = "";
+  let fullscreenExitPending = null;
+
+  async function exitFullscreenForMessage() {
+    if (!document.fullscreenElement) return true;
+    if (fullscreenExitPending) return fullscreenExitPending;
+    fullscreenExitPending = (async () => {
+      try {
+        await document.exitFullscreen();
+        return true;
+      } catch (error) {
+        console.warn("Nem sikerült kilépni a teljes képernyőből az üzenethez:", error.message);
+        showError("Az üzenethez lépj ki a teljes képernyőből.");
+        return false;
+      } finally {
+        fullscreenExitPending = null;
+      }
+    })();
+    return fullscreenExitPending;
+  }
 
   function showError(message) {
     status.textContent = message;
@@ -121,7 +140,13 @@
       const result = await requestApi("/messages/conversations", { deduplicate: false });
       if (!user || user.id !== userId) return;
       const unread = renderConversations(result.conversations);
-      if (unread && currentPlaybackId && !dialog.open && !document.fullscreenElement) {
+      if (unread && currentPlaybackId && !dialog.open) {
+        const exited = await exitFullscreenForMessage();
+        if (!exited || !user || dialog.open) return;
+        if (document.fullscreenElement) {
+          showError("Az üzenethez lépj ki a teljes képernyőből.");
+          return;
+        }
         await selectPeer({ id: unread.peerId, displayName: unread.displayName });
       }
     } catch (error) {

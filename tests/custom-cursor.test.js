@@ -56,7 +56,16 @@ test("service worker cache includes the top-layer cursor", () => {
     path.join(__dirname, "..", "service-worker.js"),
     "utf8"
   );
-  assert.match(serviceWorker, /moviex-shell-v75/);
+  assert.match(serviceWorker, /moviex-shell-v76/);
+});
+
+test("TV platform disables the custom cursor and limits catalog rendering", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  const css = fs.readFileSync(path.join(__dirname, "..", "styles.css"), "utf8");
+  assert.match(app, /if \(tvPlatform\.isTv\)\s*\{\s*document\.documentElement\.classList\.remove\("custom-cursor-enabled"\)/);
+  assert.match(app, /groups = \[\.\.\.groups\][\s\S]*preferred\.includes\(group\.title\)/);
+  assert.match(app, /group\.items\.slice\(0, 12\)/);
+  assert.match(css, /\.tv-platform\s+\.moviex-support-launcher\s*\{\s*display:\s*none/);
 });
 
 test("service worker update bypasses HTTP cache", () => {

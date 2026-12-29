@@ -198,9 +198,9 @@ function saveSettings() {
     "low-power-mode",
     settings.reduceMotion || tvPlatform.isTv || hardwareLowPowerMode
   );
-  document.documentElement.classList.add("custom-cursor-enabled");
+  document.documentElement.classList.toggle("custom-cursor-enabled", !tvPlatform.isTv);
   const cursor = document.querySelector("#tv-cursor");
-  if (cursor) cursor.hidden = false;
+  if (cursor) cursor.hidden = tvPlatform.isTv;
   document.querySelectorAll("[data-setting]").forEach((input) => {
     input.checked = Boolean(settings[input.dataset.setting]);
   });
@@ -1547,7 +1547,7 @@ function render() {
   const visibleFilms = getVisibleFilms();
   rememberFilms(visibleFilms);
   const hasFilters = hasActiveFilterState();
-  const groups = hasFilters
+  let groups = hasFilters
     ? (visibleFilms.length ? [{
       title: view === "saved" ? "Saját listám"
         : query ? `Találatok erre: „${query}”`
@@ -1563,6 +1563,14 @@ function render() {
         : allHomeFilms().filter((film) => film.genres.includes(section.genre));
       return { ...section, items };
     }).filter((section) => section.items.length);
+  if (tvPlatform.isTv) {
+    const preferred = ["Top 10 ezen a héten", "Neked ajánljuk", "Újonnan hozzáadott adatlapok",
+      "Közösségi kedvencek", "Felkapott ezen a héten", "Filmek", "Sorozatok"];
+    groups = [...groups]
+      .sort((a, b) => preferred.indexOf(a.title) - preferred.indexOf(b.title))
+      .filter((group, index) => preferred.includes(group.title) && index < 6)
+      .map((group) => ({ ...group, items: group.items.slice(0, 12) }));
+  }
   if (!hasFilters) {
     const topTen = uniqueFilms([...homeData.trending, ...homeData.movies, ...homeData.series]).slice(0, 10);
     if (topTen.length >= 3) {
@@ -2474,6 +2482,12 @@ function isTvBrowser() {
 let tvCursorTarget = null;
 
 function setupCustomCursor() {
+  if (tvPlatform.isTv) {
+    document.documentElement.classList.remove("custom-cursor-enabled");
+    const cursor = document.querySelector("#tv-cursor");
+    if (cursor) cursor.hidden = true;
+    return;
+  }
   const cursor = document.querySelector("#tv-cursor");
   if (!cursor) return;
   cursor.hidden = false;
@@ -7728,7 +7742,16 @@ document.addEventListener("keydown", (event) => {
   if (dialog.open || watchDialog.open ||
       !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
   const current = document.activeElement.closest?.(".card-open");
-  if (!current) return;
+  if (!current) {
+    if (isTvBrowser()) {
+      const first = document.querySelector(".card-open");
+      if (first) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    return;
+  }
   const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
   const currentRect = current.getBoundingClientRect();
   const currentX = currentRect.left + currentRect.width / 2;

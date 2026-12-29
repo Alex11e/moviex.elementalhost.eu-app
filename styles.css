@@ -142,6 +142,24 @@ dialog.details-dialog[open] .dialog-copy { animation: copy-rise .35s .08s both; 
 .low-power-mode .hero-art::after { animation: none !important; }
 .low-power-mode .poster-card:hover { transform: none; }
 .low-power-mode .poster-card:hover .poster-image { transform: none; }
+.tv-platform .topbar { backdrop-filter: none; }
+.tv-platform .hero { min-height: 320px; }
+.tv-platform .hero-art { opacity: .35; }
+.tv-platform .hero-copy { padding-top: 38px; }
+.tv-platform .catalog-row { content-visibility: visible; contain-intrinsic-size: auto; }
+.tv-platform .poster-image { image-rendering: auto; }
+.tv-platform .card-row { scroll-behavior: auto; }
+.tv-platform dialog::backdrop,
+.tv-platform .command-palette::backdrop,
+.tv-platform .profile-menu,
+.tv-platform .search-recent { backdrop-filter: none; }
+.tv-platform .topbar,
+.tv-platform .hero,
+.tv-platform .poster-card,
+.tv-platform dialog,
+.tv-platform .profile-menu,
+.tv-platform .toast { box-shadow: none; }
+.tv-platform .moviex-support-launcher { display: none; }
 .poster-card.catalog-reveal.is-revealed { animation: card-settle .55s cubic-bezier(.2,.8,.2,1) both; }
 .hero-art::after { content: ""; position: absolute; inset: -35%; background: conic-gradient(from 90deg at 50% 50%, transparent 0deg, rgba(197,243,107,.08) 38deg, transparent 72deg, rgba(98,216,255,.09) 130deg, transparent 180deg); animation: aurora-turn 18s linear infinite; pointer-events: none; }
 .hero-art { --hero-x: 50%; --hero-y: 50%; }

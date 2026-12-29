@@ -60,6 +60,8 @@ test("Streaming boxes launch the pairing route", () => {
   const boxes = [
     "Mozilla/5.0 (Linux; Android 12; Chromecast with Google TV) AppleWebKit/537.36",
     "Mozilla/5.0 (Linux; Android 12; Google TV) AppleWebKit/537.36",
+    "Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 CrKey/1.56.500000",
+    "Mozilla/5.0 (Linux; Android 12; Chromecast) GCast",
     "Mozilla/5.0 (Linux; Android 11; MI Box 4) AppleWebKit/537.36",
     "Mozilla/5.0 (Linux; Android 9; Xiaomi TV Box) AppleWebKit/537.36",
     "Mozilla/5.0 (Linux; Android 11; NVIDIA SHIELD TV) AppleWebKit/537.36",

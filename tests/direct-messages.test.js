@@ -7,6 +7,122 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const vm = require("node:vm");
+
+test("incoming playback message exits fullscreen before opening chat", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "js", "direct-messages.js"), "utf8");
+  const elements = new Map();
+  const makeElement = (selector) => {
+    if (!elements.has(selector)) {
+      elements.set(selector, {
+        hidden: true, open: false, disabled: false, textContent: "",
+        scrollHeight: 0, scrollTop: 0, clientHeight: 0,
+        handlers: {},
+        addEventListener(name, handler) { this.handlers[name] = handler; },
+        showModal() { this.open = true; },
+        close() { this.open = false; },
+        replaceChildren(...children) { this.children = children; },
+        append(...children) { this.children = [...(this.children || []), ...children]; },
+        querySelector() { return { value: "" }; }
+      });
+    }
+    return elements.get(selector);
+  };
+  const documentHandlers = {};
+  let fullscreenElement = { tagName: "IFRAME" };
+  let exitCalls = 0;
+  let finishExit;
+  const document = {
+    hidden: false,
+    get fullscreenElement() { return fullscreenElement; },
+    exitFullscreen() {
+      exitCalls++;
+      return new Promise((resolve) => { finishExit = resolve; });
+    },
+    querySelector: makeElement,
+    querySelectorAll() { return []; },
+    addEventListener(name, handler) { documentHandlers[name] = handler; }
+  };
+  const conversation = { peerId: 7, displayName: "Néző", unread: 1 };
+  let intervalCallback;
+  const context = {
+    document,
+    window: { moviexMessages: null },
+    currentUser: { id: 2, role: "user" },
+    currentPlaybackId: "playback-id",
+    adminUsers: [],
+    setInterval(callback) { intervalCallback = callback; return 1; },
+    clearInterval() {},
+    console: { warn() {}, error() {} },
+    requestApi: async (route) => {
+      if (route === "/messages/conversations") return { conversations: [conversation] };
+      if (route === "/messages/7") return { messages: [], hasMore: false };
+      if (route.endsWith("/read")) return {};
+      return {};
+    },
+    URLSearchParams,
+    encodeURIComponent,
+    setTimeout,
+    clearTimeout,
+    Date
+  };
+  vm.runInNewContext(source, context);
+  await new Promise(setImmediate);
+  const poll = intervalCallback;
+  const polling = poll();
+  await new Promise(setImmediate);
+  assert.equal(exitCalls, 1);
+  assert.equal(makeElement("#messages-dialog").open, false);
+  fullscreenElement = null;
+  finishExit();
+  await polling;
+  assert.equal(makeElement("#messages-dialog").open, true);
+});
+
+test("incoming playback message stays closed when fullscreen exit is refused", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "js", "direct-messages.js"), "utf8");
+  const elements = new Map();
+  const makeElement = (selector) => {
+    if (!elements.has(selector)) {
+      elements.set(selector, {
+        hidden: true, open: false, textContent: "", handlers: {},
+        addEventListener(name, handler) { this.handlers[name] = handler; },
+        showModal() { this.open = true; },
+        close() { this.open = false; },
+        replaceChildren() {},
+        append() {},
+        querySelector() { return { value: "" }; }
+      });
+    }
+    return elements.get(selector);
+  };
+  const document = {
+    hidden: false, fullscreenElement: { tagName: "IFRAME" },
+    querySelector: makeElement, querySelectorAll() { return []; },
+    exitFullscreen: async () => { throw new Error("blocked"); },
+    addEventListener() {}
+  };
+  let intervalCallback;
+  const context = {
+    document,
+    window: { moviexMessages: null },
+    currentUser: { id: 2, role: "user" },
+    currentPlaybackId: "playback-id",
+    adminUsers: [],
+    setInterval(callback) { intervalCallback = callback; return 1; },
+    clearInterval() {},
+    console: { warn() {}, error() {} },
+    requestApi: async (route) => route === "/messages/conversations"
+      ? { conversations: [{ peerId: 7, displayName: "Néző", unread: 1 }] }
+      : {},
+    URLSearchParams, encodeURIComponent, setTimeout, clearTimeout, Date
+  };
+  vm.runInNewContext(source, context);
+  await new Promise(setImmediate);
+  await intervalCallback();
+  assert.equal(makeElement("#messages-dialog").open, false);
+  assert.match(makeElement("#messages-status").textContent, /lépj ki a teljes képernyőből/);
+});
 
 test("private conversations persist and are visible only to their participants", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "moviex-messages-"));
