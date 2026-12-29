@@ -44,6 +44,173 @@ test("admin video navigation shows the upload panel and selected target", () => 
   assert.match(target.textContent, /előbb válassz egy adatlapot/);
 });
 
+test("activity filter replaces stale responses when the selected user changes", async () => {
+  const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const handlers = {};
+  const filter = { value: "1", addEventListener: (_event, handler) => { handlers.change = handler; } };
+  const list = () => ({
+    children: [], textContent: "",
+    replaceChildren() { this.children = []; this.textContent = ""; },
+    append(child) { this.children.push(child); }
+  });
+  const active = list();
+  const events = list();
+  const fields = {
+    "#admin-activity-user": filter, "#admin-activity-active": active, "#admin-activity-events": events,
+    "#admin-activity-error": { hidden: true },
+    "#admin-activity-more": { hidden: true, addEventListener() {} },
+    "#refresh-admin-activity": { addEventListener() {} }
+  };
+  const requests = [];
+  const context = vm.createContext({
+    currentUser: { id: 9, role: "admin" }, adminDialog: { open: true }, URLSearchParams,
+    document: {
+      querySelector: (selector) => fields[selector],
+      createElement: () => ({ textContent: "" })
+    },
+    formatPlaybackPosition: (position) => String(position),
+    requestApi: (url) => new Promise((resolve) => requests.push({ url, resolve }))
+  });
+  vm.runInContext(app.slice(app.indexOf("function showAdminSection("), app.indexOf("async function loadAdminPanel()")), context);
+  const first = context.loadAdminActivity();
+  filter.value = "2";
+  handlers.change();
+  assert.equal(requests[0].url, "/admin/activity?userId=1");
+  assert.equal(requests[1].url, "/admin/activity?userId=2");
+  requests[1].resolve({ active: [{ displayName: "Második", title: "Film", season: null, position: 30 }], events: [], hasMore: false });
+  await new Promise(setImmediate);
+  requests[0].resolve({ active: [{ displayName: "Első", title: "Régi", season: null, position: 1 }], events: [], hasMore: false });
+  await first;
+  assert.equal(active.children.length, 1);
+  assert.match(active.children[0].textContent, /Második · Film/);
+});
+
+test("admin can inspect recent merge events without interpreting their text as markup", async () => {
+  const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const log = { replaceChildren(...children) { this.children = children; } };
+  const panel = { hidden: true };
+  const fields = {
+    "#catalog-merge-auto": {}, "#catalog-merge-auto-status": {},
+    "#catalog-merge-cancel": {},
+    "#catalog-merge-log-panel": panel, "#catalog-merge-log": log
+  };
+  const context = vm.createContext({
+    catalogMergePollTimer: null, catalogMergeSeenJob: null, catalogMergeSeenSequence: 0,
+    catalogMergeAppliedJob: null, currentUser: null, clearTimeout,
+    console: { info() {}, error() {} },
+    document: {
+      querySelector: (selector) => fields[selector],
+      createElement: () => ({ textContent: "" })
+    },
+    requestApi: async () => ({ job: {
+      id: "job", phase: "completed", merged: 0, skipped: 0, failed: 0,
+      failureExamples: [], skippedExamples: [], mappings: [],
+      events: [{ sequence: 1, time: "2026-01-01", event: "skipped", title: "<img>" }]
+    } })
+  });
+  vm.runInContext(app.slice(app.indexOf("async function refreshCatalogMergeJob()"),
+    app.indexOf("async function autoMergeCatalogDuplicates()")), context);
+  await context.refreshCatalogMergeJob();
+  assert.equal(panel.hidden, false);
+  assert.equal(log.children.length, 1);
+  assert.match(log.children[0].textContent, /skipped.*<img>/);
+});
+
+test("video upload progress shows transferred and total bytes", () => {
+  const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const progress = { value: 0 };
+  let status;
+  let request;
+  class FakeRequest {
+    constructor() {
+      request = this;
+      this.upload = { addEventListener: (_name, listener) => { this.onProgress = listener; } };
+    }
+    open() {}
+    setRequestHeader() {}
+    addEventListener() {}
+    send() {}
+  }
+  const context = vm.createContext({
+    XMLHttpRequest: FakeRequest, API_BASE: "/api",
+    setTimeout: () => 1, clearTimeout: () => {},
+    document: { querySelector: () => progress },
+    localVideoStatus: (value) => { status = value; }
+  });
+  vm.runInContext(app.slice(app.indexOf("function uploadLocalVideo(file)"),
+    app.indexOf("async function attachLocalVideoToTitle(")), context);
+  context.uploadLocalVideo({ name: "test.mp4" });
+  request.onProgress({ lengthComputable: true, loaded: 1048576, total: 2097152 });
+  assert.equal(progress.value, 50);
+  assert.equal(status, "Feltöltés: 50.0% · 1.0 / 2.0 MB");
+  request.onProgress({ lengthComputable: true, loaded: 4.6 * 1048576, total: 1404.6 * 1048576 });
+  assert.equal(progress.value, 0.3);
+  assert.equal(status, "Feltöltés: 0.3% · 4.6 / 1404.6 MB");
+});
+
+test("video upload reports inactivity without aborting and clears its timer on completion", async () => {
+  const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  let request;
+  let status;
+  let nextTimer = 0;
+  const timers = new Map();
+  class FakeRequest {
+    constructor() {
+      request = this;
+      this.listeners = {};
+      this.upload = { addEventListener: (_name, listener) => { this.onProgress = listener; } };
+    }
+    open() {}
+    setRequestHeader() {}
+    addEventListener(name, listener) { this.listeners[name] = listener; }
+    send() {}
+  }
+  const context = vm.createContext({
+    XMLHttpRequest: FakeRequest, API_BASE: "/api",
+    document: { querySelector: () => ({}) },
+    localVideoStatus: (value) => { status = value; },
+    setTimeout: (callback, delay) => {
+      assert.equal(delay, 30000);
+      timers.set(++nextTimer, callback);
+      return nextTimer;
+    },
+    clearTimeout: (id) => timers.delete(id)
+  });
+  vm.runInContext(app.slice(app.indexOf("function uploadLocalVideo(file)"),
+    app.indexOf("async function attachLocalVideoToTitle(")), context);
+  const upload = context.uploadLocalVideo({ name: "test.mp4" });
+  timers.get(nextTimer)();
+  assert.match(status, /30 másodperce nem haladt/);
+  request.onProgress({ lengthComputable: true, loaded: 10, total: 10 });
+  assert.equal(timers.size, 1);
+  timers.get(nextTimer)();
+  assert.match(status, /szerver még menti/);
+  request.status = 201;
+  request.responseText = '{"video":{"id":"ok"}}';
+  request.listeners.load();
+  assert.equal((await upload).id, "ok");
+  assert.equal(timers.size, 0);
+});
+
+test("private requests can opt out of GET deduplication across account changes", async () => {
+  const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const pending = [];
+  const context = vm.createContext({
+    API_BASE: "/api", window: {}, getPublicApiCacheTtl: () => 0,
+    fetch: (_url, options) => new Promise((resolve) => pending.push({ resolve, options }))
+  });
+  vm.runInContext(app.slice(app.indexOf("async function requestApi("),
+    app.indexOf("function getVisibleFilms()")), context);
+  const first = context.requestApi("/messages/conversations", { deduplicate: false });
+  const second = context.requestApi("/messages/conversations", { deduplicate: false });
+  assert.equal(pending.length, 2);
+  assert.equal("deduplicate" in pending[0].options, false);
+  pending[0].resolve({ ok: true, json: async () => ({ owner: "first" }) });
+  pending[1].resolve({ ok: true, json: async () => ({ owner: "second" }) });
+  assert.equal((await first).owner, "first");
+  assert.equal((await second).owner, "second");
+});
+
 test("server exposes watch progress deletion and season watched endpoints", () => {
   const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
   assert.match(server, /app\.delete\("\/api\/watch-progress", requireAuth/);

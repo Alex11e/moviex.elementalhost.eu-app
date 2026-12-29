@@ -215,6 +215,19 @@ test("admin background merge continues without an open client and prevents concu
       mediaType: "movie", tmdbId: id, record
     }, cookie)).status, 201);
   }
+  assert.equal((await api("/api/admin/catalog/merge/auto/cancel", "POST")).status, 401);
+  assert.equal((await api("/api/admin/catalog/merge/auto", "POST", undefined, cookie)).status, 202);
+  assert.equal((await api("/api/admin/catalog/merge/auto/cancel", "POST", undefined, cookie)).status, 202);
+  let cancelled;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    cancelled = await api("/api/admin/catalog/merge/auto", "GET", undefined, cookie);
+    if (cancelled.data.job.phase === "cancelled") break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(cancelled.data.job.phase, "cancelled");
+  assert.equal(cancelled.data.job.merged, 0);
+  assert.equal((await api("/api/admin/catalog/merge/auto/cancel", "POST", undefined, cookie)).status, 409);
+
   assert.equal((await api("/api/admin/catalog/merge/auto", "POST", undefined, cookie)).status, 202);
   let searching;
   for (let attempt = 0; attempt < 30; attempt++) {

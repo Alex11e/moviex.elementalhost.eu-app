@@ -1,15 +1,17 @@
-const CACHE_NAME = "moviex-shell-v65";
-const RUNTIME_CACHE = "moviex-runtime-v65";
+const CACHE_NAME = "moviex-shell-v75";
+const RUNTIME_CACHE = "moviex-runtime-v75";
 const APP_SHELL = [
   "./", "./index.html", "./styles.css", "./app.js", "./icon.svg",
-  "./js/passkey-utils.js", "./js/public-api.js", "./js/video-source-policy.js", "./js/tv-platform.js", "./js/recap.js", "./js/catalog-filter.js", "./js/catalog-merge.js", "./js/recommendations.js", "./js/library.js",
+  "./js/passkey-utils.js", "./js/public-api.js", "./js/video-source-policy.js", "./js/video-source-policy.js?v=2", "./js/tv-platform.js", "./js/recap.js", "./js/catalog-filter.js", "./js/catalog-merge.js", "./js/recommendations.js", "./js/library.js",
   "./js/search-history.js", "./js/list-backup.js",
-  "./js/maintenance.js", "./js/site-announcements.js",
+  "./js/maintenance.js", "./js/site-announcements.js", "./js/direct-messages.js", "./js/screen-share.js",
   "./js/turnstile.js", "./js/support-chat-widget.js", "./js/support-chat.js", "./js/support-chat.css"
 ];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) =>
+    cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: "reload" })))
+  ));
   self.skipWaiting();
 });
 
@@ -23,7 +25,8 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || new URL(event.request.url).origin !== self.location.origin) return;
   const requestedPath = new URL(event.request.url).pathname;
-  if (requestedPath === "/player" || requestedPath.startsWith("/local-video/")) return;
+  if (requestedPath === "/player" || requestedPath.startsWith("/local-video/") ||
+      requestedPath === "/js/local-video-player.js" || requestedPath === "/vendor/hls.min.js") return;
   const shellRequest = requestedPath === "/" || requestedPath === "/tv" || APP_SHELL.some((path) =>
     path !== "./" && requestedPath.endsWith(path.replace("./", ""))
   );

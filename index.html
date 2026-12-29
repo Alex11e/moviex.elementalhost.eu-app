@@ -16,7 +16,7 @@
     <title>MovieX — filmek, amik megtalálnak</title>
     <script src="./js/passkey-utils.js" defer></script>
     <script src="./js/public-api.js" defer></script>
-    <script src="./js/video-source-policy.js" defer></script>
+    <script src="./js/video-source-policy.js?v=2" defer></script>
     <script src="./js/tv-platform.js" defer></script>
     <script src="./js/recap.js" defer></script>
     <script src="./js/catalog-filter.js" defer></script>
@@ -30,12 +30,18 @@
     <script src="./js/support-chat.js" defer></script>
     <script src="./js/maintenance.js" defer></script>
     <script src="./app.js" defer></script>
+    <script src="./js/direct-messages.js" defer></script>
+    <script src="./js/screen-share.js" defer></script>
   </head>
   <body>
     <div id="tv-cursor" aria-hidden="true" popover="manual" hidden></div>
     <div id="scroll-progress" aria-hidden="true"></div>
     <button id="back-to-top" type="button" aria-label="Vissza az oldal tetejére" hidden>↑</button>
     <a class="skip-link" href="#main">Ugrás a tartalomra</a>
+    <div id="activity-notice" class="activity-notice" hidden>
+      A nézési állapotot, megnyitott oldalakat, kereséseket és listamódosításokat az adminisztrátorok láthatják.
+      Az adatok kikapcsolásig megmaradnak. <button type="button" id="activity-open-settings">Kikapcsolás a fiókbeállításokban</button>
+    </div>
     <header class="topbar">
       <a class="brand" href="#" aria-label="MovieX főoldal">
         <span class="brand-mark" aria-hidden="true">M</span>
@@ -46,6 +52,7 @@
         <button class="nav-link" data-view="movies">Összes film</button>
         <button class="nav-link" data-view="series">Összes sorozat</button>
         <button class="nav-link" data-view="saved">Saját listám <span id="saved-count" class="count-badge">0</span></button>
+        <button class="nav-link" id="messages-open" type="button" hidden>Üzenetek <span id="messages-unread" class="count-badge" hidden></span></button>
         <button class="nav-link" id="admin-nav" data-open-admin hidden>Admin</button>
       </nav>
       <div class="search-wrap">
@@ -259,6 +266,7 @@
             <span class="trailer-status-text">Hivatalos előzetes keresése…</span>
           </div>
           <div class="trailer-frame" id="trailer-frame" hidden></div>
+          <button type="button" class="button button-quiet" data-messages-open hidden>Üzenetek</button>
           <button class="button button-primary" id="trailer-play" type="button" hidden>▶ Hivatalos előzetes lejátszása</button>
           <div class="title-video-sources" id="title-video-sources" hidden>
             <h3>Elérhető lejátszási források</h3>
@@ -316,6 +324,59 @@
       </div>
     </dialog>
 
+    <dialog id="messages-dialog" class="settings-dialog messages-dialog" aria-labelledby="messages-title">
+      <button class="dialog-close" id="messages-close" type="button" aria-label="Csevegés bezárása">×</button>
+      <div class="settings-content">
+        <h2 id="messages-title">Üzenetek</h2>
+        <p>Privát beszélgetések. Az üzenetek megmaradnak a beszélgetés bezárása után is.</p>
+        <form id="messages-search-form" class="admin-media-search">
+          <label for="messages-search">Felhasználó keresése megjelenített név alapján</label>
+          <input id="messages-search" type="search" minlength="2" maxlength="40" required>
+          <button type="submit" class="button button-quiet">Keresés</button>
+        </form>
+        <div id="messages-search-results"></div>
+        <div class="messages-layout">
+          <section aria-label="Beszélgetések"><h3>Beszélgetések</h3><div id="messages-conversations"></div></section>
+          <section aria-label="Kiválasztott beszélgetés">
+            <h3 id="messages-peer">Válassz beszélgetést</h3>
+            <button type="button" class="button button-quiet" id="messages-older" hidden>Régebbi üzenetek</button>
+            <div id="messages-history" class="messages-history" role="log" aria-live="polite"></div>
+            <form id="messages-send-form" hidden>
+              <label class="sr-only" for="messages-input">Üzenet</label>
+              <textarea id="messages-input" rows="2" maxlength="2000" required placeholder="Írd ide az üzenetet…"></textarea>
+              <button type="submit" class="button button-primary">Küldés</button>
+            </form>
+          </section>
+        </div>
+        <p id="messages-status" role="status" aria-live="polite" hidden></p>
+      </div>
+    </dialog>
+
+    <dialog id="screen-share-invitation" class="settings-dialog" aria-labelledby="screen-share-invitation-title">
+      <div class="settings-content">
+        <h2 id="screen-share-invitation-title">Képernyőmegosztási kérés</h2>
+        <p id="screen-share-invitation-text"></p>
+        <p>Csak akkor indul el a megosztás, ha itt és a böngészőben is jóváhagyod. Bármikor leállíthatod. A közvetlen kapcsolatban a felek hálózati címei láthatók lehetnek.</p>
+        <p class="form-error" id="screen-share-invitation-error" role="alert" hidden></p>
+        <div class="admin-head-actions"><button class="button button-primary" id="screen-share-accept" type="button">Jóváhagyás és kiválasztás</button><button class="button button-quiet" id="screen-share-decline" type="button">Elutasítás</button></div>
+      </div>
+    </dialog>
+    <dialog id="screen-share-viewer" class="settings-dialog" aria-labelledby="screen-share-viewer-title">
+      <div class="settings-content">
+        <h2 id="screen-share-viewer-title">Képernyőmegosztás</h2>
+        <p id="screen-share-viewer-status" role="status"></p>
+        <video id="screen-share-remote" autoplay playsinline></video>
+        <button class="button button-quiet" id="screen-share-viewer-close" type="button">Bezárás és leállítás</button>
+      </div>
+    </dialog>
+    <div id="screen-share-indicator" class="screen-share-indicator" popover="manual" hidden>
+      <strong>Képernyőmegosztás aktív</strong>
+      <span id="screen-share-indicator-name"></span>
+      <video id="screen-share-local" autoplay muted playsinline></video>
+      <p id="screen-share-indicator-status" role="status"></p>
+      <button class="button button-quiet" id="screen-share-stop" type="button">Megosztás leállítása</button>
+    </div>
+
     <dialog id="watch-dialog" class="watch-dialog" aria-label="Sorozatlejátszó">
       <div class="watch-header">
         <nav class="watch-tabs" aria-label="Lejátszási nézetek">
@@ -354,6 +415,7 @@
             <div class="watch-main-actions">
               <button type="button" class="button button-quiet" id="watch-fullscreen" disabled>Teljes képernyő</button>
               <button type="button" class="button button-quiet" id="watch-share-episode" disabled>Link másolása</button>
+              <button type="button" class="button button-quiet" data-messages-open hidden>Üzenetek</button>
               <label class="connect-device-control" id="watch-connect-control" hidden>
                 <span>Lejátszás ezen:</span>
                 <select id="watch-connect-device" aria-label="Csatlakoztatott eszköz"></select>
@@ -656,6 +718,22 @@
                 <p class="setting-footnote account-status" id="account-email-status" role="status" hidden></p>
                 <button class="button button-quiet" id="account-email-submit" type="submit">Beállítás mentése</button>
               </form>
+              <form class="account-form" id="account-activity-form">
+                <h3>Aktivitás megosztása</h3>
+                <p class="setting-footnote">Az adminisztrátorok láthatják a MovieX-ben megnyitott oldalakat, kereséseket, listamódosításokat és a nézési állapotot. Az események időkorlát nélkül megmaradnak. Kikapcsoláskor ezek törlődnek. Az üzenetek tartalmát és a képernyőt nem osztjuk meg.</p>
+                <label class="account-checkbox"><input type="checkbox" id="account-activity-enabled" disabled><span>Aktivitás megosztása az adminisztrátorokkal</span></label>
+                <p class="form-error" id="account-activity-error" role="alert" hidden></p>
+                <p class="setting-footnote account-status" id="account-activity-status" role="status" hidden></p>
+                <button class="button button-quiet" id="account-activity-submit" type="submit" disabled>Beállítás mentése</button>
+              </form>
+              <form class="account-form" id="account-screen-share-form">
+                <h3>Képernyőmegosztási kérések</h3>
+                <p class="setting-footnote">Ha bekapcsolod, az adminisztrátorok kérhetnek képernyőmegosztást. Minden kérést külön jóvá kell hagynod, a böngészőben is. A megosztás bármikor leállítható.</p>
+                <label class="account-checkbox"><input type="checkbox" id="account-screen-share-enabled" disabled><span>Adminisztrátori képernyőmegosztási kérések fogadása</span></label>
+                <p class="form-error" id="account-screen-share-error" role="alert" hidden></p>
+                <p class="setting-footnote account-status" id="account-screen-share-status" role="status" hidden></p>
+                <button class="button button-quiet" id="account-screen-share-submit" type="submit" disabled>Beállítás mentése</button>
+              </form>
               <div class="account-form account-sessions">
                 <h3>Munkamenetek</h3>
                 <p class="setting-footnote">Aktív munkamenetek: <strong id="account-session-count">—</strong></p>
@@ -780,6 +858,7 @@
             <button type="button" class="admin-nav-item is-active" data-admin-section="overview"><span aria-hidden="true">▦</span><span>Áttekintés</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="videos"><span aria-hidden="true">▣</span><span>Saját videók</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="accounts"><span aria-hidden="true">◉</span><span>Fiókok</span><b id="admin-nav-user-count">—</b></button>
+            <button type="button" class="admin-nav-item" data-admin-section="activity"><span aria-hidden="true">◷</span><span>Aktivitás</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="reviews"><span aria-hidden="true">★</span><span>Értékelések</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="requests"><span aria-hidden="true">✎</span><span>Filmkérések</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="email"><span aria-hidden="true">✉</span><span>E-mail központ</span></button>
@@ -869,6 +948,17 @@
                 <tbody id="admin-user-rows"></tbody>
               </table>
             </div>
+          </section>
+
+          <section class="admin-panel" data-admin-panel="activity" hidden>
+            <header class="admin-panel-head"><div><p class="eyebrow">FELHASZNÁLÓK</p><h3>Aktivitás</h3><p>Csak az aktivitásmegosztást bekapcsolva hagyó fiókok adatai. A lejátszás nyitott munkamenetet jelez, nem feltétlenül tényleges lejátszást.</p></div><button class="button button-quiet" id="refresh-admin-activity" type="button">Frissítés</button></header>
+            <div class="admin-toolbar"><label class="admin-filter-field" for="admin-activity-user"><span>Felhasználó</span><select id="admin-activity-user"><option value="">Minden felhasználó</option></select></label><button class="button button-quiet" id="screen-share-request" type="button" disabled>Képernyőmegosztás kérése</button></div>
+            <p class="form-error" id="admin-activity-error" role="alert" hidden></p>
+            <h4>Aktív lejátszások</h4>
+            <div id="admin-activity-active" class="admin-audit-list"></div>
+            <h4>Aktivitási események</h4>
+            <div id="admin-activity-events" class="admin-audit-list"></div>
+            <button class="button button-quiet" id="admin-activity-more" type="button" hidden>Korábbi események</button>
           </section>
 
           <section class="admin-panel" data-admin-panel="reviews" hidden>
@@ -1011,8 +1101,13 @@
                 <button class="button button-quiet" id="catalog-merge-submit" type="submit" disabled>Adatlapok összevonása</button>
               </form>
               <button class="button button-quiet" id="catalog-merge-auto" type="button">Automatikus összevonás</button>
+              <button class="button button-quiet" id="catalog-merge-cancel" type="button" hidden>Összevonás megszakítása</button>
               <p>Indítás után a szerver automatikusan dolgozik; a lap bezárható. Csak biztonságos egyezéseket von össze, a forrásadatlapok törlődnek. A szerver leállítása vagy újraindítása megszakítja a feladatot.</p>
               <p class="form-error catalog-merge-status" id="catalog-merge-auto-status" role="status" aria-live="polite" hidden></p>
+              <details id="catalog-merge-log-panel" hidden>
+                <summary>Részletes összevonási napló (legutóbbi 100 esemény)</summary>
+                <ol id="catalog-merge-log" class="catalog-merge-log"></ol>
+              </details>
               <form id="catalog-merge-search-form" class="admin-media-search">
                 <label class="sr-only" for="catalog-merge-search-query">Még be nem töltött képes adatlap keresése a TMDB-n</label>
                 <input id="catalog-merge-search-query" type="search" maxlength="80" placeholder="Keresés a még be nem töltött képes filmek és sorozatok között">
@@ -1151,16 +1246,33 @@
             </header>
             <section class="local-video-library" aria-labelledby="local-video-title">
               <p>A feltöltött fájlokat a szerver tárolja; a lejátszólink megnyitásához bejelentkezés szükséges. Csak olyan videót tölts fel, amelynek megosztására jogosult vagy. MP4, WebM, MKV és MOV, legfeljebb 10 GB; az MKV és MOV böngészős támogatása változó. A feltöltés végéig maradjon nyitva ez a lap.</p>
+              <p>A szerver filmmappáját és almappáit a rendszer automatikusan figyeli. A beolvasott eredeti fájlok a helyükön maradnak; csak olyan videót helyezz ide, amelyet megoszthatsz.</p>
+              <p id="local-video-folder-info" role="status"></p>
+              <button type="button" class="button button-quiet" id="local-video-scan">Filmmappa beolvasása most</button>
               <form id="local-video-upload-form" class="admin-media-search">
                 <label for="local-video-file">Videófájl
                   <input id="local-video-file" type="file" accept=".mp4,.webm,.mkv,.mov" required>
                 </label>
                 <button class="button button-primary" id="local-video-upload-submit" type="submit">Videó feltöltése</button>
               </form>
-              <progress id="local-video-progress" max="100" value="0" hidden></progress>
+              <progress id="local-video-progress" max="100" value="0" aria-label="Videó feltöltésének folyamata" hidden></progress>
               <p id="local-video-status" role="status" aria-live="polite" hidden></p>
               <p id="local-video-target" aria-live="polite"></p>
               <button type="button" class="button button-quiet" data-admin-jump="sources">Adatlap és epizód kiválasztása</button>
+              <form id="local-video-search-form" class="admin-media-search">
+                <label for="local-video-search">Keresés fájlnévben
+                  <input id="local-video-search" type="search" maxlength="255">
+                </label>
+                <label for="local-video-sort">Rendezés
+                  <select id="local-video-sort">
+                    <option value="newest">Legújabb elöl</option>
+                    <option value="oldest">Legrégebbi elöl</option>
+                    <option value="name">Fájlnév szerint</option>
+                    <option value="size">Méret szerint</option>
+                  </select>
+                </label>
+                <button type="submit" class="button button-quiet">Keresés</button>
+              </form>
               <div id="local-video-list" class="local-video-list"></div>
               <button type="button" class="button button-quiet" id="local-video-more" hidden>További videók</button>
             </section>

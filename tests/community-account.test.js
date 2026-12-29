@@ -157,6 +157,173 @@ test("account, review, shared-list and admin management endpoints work together"
   assert.equal(adminLogin.status, 200);
   const adminCookie = adminLogin.cookie;
 
+  const adminClient = "11111111-1111-4111-8111-111111111111";
+  const userClient = "22222222-2222-4222-8222-222222222222";
+  const otherClient = "33333333-3333-4333-8333-333333333333";
+  const outsider = await api(baseUrl, "/api/auth/register", {
+    method: "POST", body: { email: "outsider@example.com", password: "UserPassword123!" }
+  });
+  assert.equal(outsider.status, 201);
+  assert.equal((await api(baseUrl, "/api/screen-share/preference", { cookie: userCookie })).data.enabled, true);
+  assert.equal((await api(baseUrl, "/api/screen-share/requests", {
+    method: "POST", cookie: userCookie, body: { userId: outsider.data.user.id, clientId: userClient }
+  })).status, 403);
+  const share = await api(baseUrl, "/api/screen-share/requests", {
+    method: "POST", cookie: adminCookie, body: { userId, clientId: adminClient }
+  });
+  assert.equal(share.status, 201);
+  const sharePath = `/api/screen-share/requests/${share.data.id}`;
+  assert.equal((await api(baseUrl, "/api/screen-share/inbox", { cookie: userCookie })).data.request.id, share.data.id);
+  assert.equal((await api(baseUrl, "/api/screen-share/inbox", { cookie: outsider.cookie })).data.request, null);
+  assert.equal((await api(baseUrl, `${sharePath}/accept`, {
+    method: "POST", cookie: outsider.cookie, body: { clientId: otherClient, offer: "v=0\r\nfake" }
+  })).status, 404);
+  assert.equal((await api(baseUrl, `${sharePath}/accept`, {
+    method: "POST", cookie: userCookie, body: { clientId: userClient, offer: "invalid" }
+  })).status, 409);
+  assert.equal((await api(baseUrl, `${sharePath}/accept`, {
+    method: "POST", cookie: userCookie, body: { clientId: userClient, offer: "v=0\r\nsender" }
+  })).status, 200);
+  assert.equal((await api(baseUrl, `${sharePath}?clientId=${otherClient}`, { cookie: userCookie })).status, 404);
+  const adminSignal = await api(baseUrl, `${sharePath}?clientId=${adminClient}`, { cookie: adminCookie });
+  assert.equal(adminSignal.data.offer, "v=0\r\nsender");
+  assert.equal((await api(baseUrl, `${sharePath}/answer`, {
+    method: "POST", cookie: userCookie, body: { clientId: userClient, answer: "v=0\r\nviewer" }
+  })).status, 403);
+  assert.equal((await api(baseUrl, `${sharePath}/answer`, {
+    method: "POST", cookie: adminCookie, body: { clientId: adminClient, answer: "v=0\r\nviewer" }
+  })).status, 200);
+  assert.equal((await api(baseUrl, `${sharePath}?clientId=${userClient}`, { cookie: userCookie })).data.answer, "v=0\r\nviewer");
+  await api(baseUrl, "/api/screen-share/preference", { method: "PUT", cookie: userCookie, body: { enabled: false } });
+  const endedShare = await api(baseUrl, `${sharePath}?clientId=${adminClient}`, { cookie: adminCookie });
+  assert.equal(endedShare.data.status, "closed");
+  assert.equal(endedShare.data.reason, "disabled");
+  assert.equal((await api(baseUrl, "/api/screen-share/requests", {
+    method: "POST", cookie: adminCookie, body: { userId, clientId: adminClient }
+  })).status, 409);
+  await api(baseUrl, "/api/screen-share/preference", { method: "PUT", cookie: userCookie, body: { enabled: true } });
+  const declined = await api(baseUrl, "/api/screen-share/requests", {
+    method: "POST", cookie: adminCookie, body: { userId, clientId: adminClient }
+  });
+  const declinedPath = `/api/screen-share/requests/${declined.data.id}`;
+  await api(baseUrl, `${declinedPath}/close`, { method: "POST", cookie: userCookie, body: { clientId: userClient } });
+  assert.equal((await api(baseUrl, `${declinedPath}?clientId=${adminClient}`, { cookie: adminCookie })).data.reason, "declined");
+  const secondAdmin = await api(baseUrl, "/api/auth/login", {
+    method: "POST", body: { email: "admin@example.com", password: "AdminPassword123!" }
+  });
+  const abandoned = await api(baseUrl, "/api/screen-share/requests", {
+    method: "POST", cookie: secondAdmin.cookie, body: { userId, clientId: otherClient }
+  });
+  assert.equal(abandoned.status, 201);
+  const abandonedPath = `/api/screen-share/requests/${abandoned.data.id}`;
+  assert.equal((await api(baseUrl, `${abandonedPath}/accept`, {
+    method: "POST", cookie: userCookie, body: { clientId: userClient, offer: "v=0\r\nsender" }
+  })).status, 200);
+  await api(baseUrl, "/api/auth/logout", { method: "POST", cookie: secondAdmin.cookie });
+  const revokedShare = await api(baseUrl, `${abandonedPath}?clientId=${userClient}`, { cookie: userCookie });
+  assert.equal(revokedShare.data.status, "closed");
+  assert.equal(revokedShare.data.reason, "expired");
+
+  const thirdAdmin = await api(baseUrl, "/api/auth/login", {
+    method: "POST", body: { email: "admin@example.com", password: "AdminPassword123!" }
+  });
+  const abandonedPending = await api(baseUrl, "/api/screen-share/requests", {
+    method: "POST", cookie: thirdAdmin.cookie, body: { userId, clientId: otherClient }
+  });
+  assert.equal(abandonedPending.status, 201);
+  await api(baseUrl, "/api/auth/logout", { method: "POST", cookie: thirdAdmin.cookie });
+  assert.equal((await api(baseUrl, "/api/screen-share/inbox", { cookie: userCookie })).data.request, null);
+  assert.equal((await api(baseUrl, `/api/screen-share/requests/${abandonedPending.data.id}/accept`, {
+    method: "POST", cookie: userCookie, body: { clientId: userClient, offer: "v=0\r\nsender" }
+  })).status, 404);
+
+  const defaultActivity = await api(baseUrl, "/api/activity/preference", { cookie: userCookie });
+  assert.equal(defaultActivity.data.enabled, true);
+  assert.equal((await api(baseUrl, "/api/admin/activity", { cookie: userCookie })).status, 403);
+  const started = await api(baseUrl, "/api/playbacks", {
+    method: "POST", cookie: userCookie,
+    body: { mediaType: "tv", tmdbId: 456, seasonNumber: 2, episodeNumber: 4 }
+  });
+  assert.equal(started.status, 201);
+  const playbackPath = `/api/activity/playbacks/${started.data.playbackId}`;
+  assert.equal((await api(baseUrl, playbackPath, {
+    method: "PUT", cookie: adminCookie,
+    body: { title: "Másik fiók", season: 2, episode: 4, position: 100 }
+  })).status, 404);
+  assert.equal((await api(baseUrl, playbackPath, {
+    method: "PUT", cookie: userCookie,
+    body: { title: "Teszt sorozat", season: 2, episode: 4, position: null }
+  })).status, 200);
+  assert.equal((await api(baseUrl, "/api/activity/events", {
+    method: "POST", cookie: userCookie, body: { kind: "search", detail: "teszt keresés" }
+  })).status, 200);
+  const activity = await api(baseUrl, "/api/admin/activity", { cookie: adminCookie });
+  assert.equal(activity.data.active[0].title, "Teszt sorozat");
+  assert.equal(activity.data.active[0].season, 2);
+  assert.equal(activity.data.active[0].episode, 4);
+  assert.equal(activity.data.active[0].position, null);
+  assert.equal(activity.data.events[0].detail, "teszt keresés");
+  const adminUserId = adminLogin.data.user.id;
+  await api(baseUrl, "/api/activity/events", {
+    method: "POST", cookie: adminCookie, body: { kind: "page", detail: "Admin esemény" }
+  });
+  await api(baseUrl, "/api/activity/events", {
+    method: "POST", cookie: userCookie, body: { kind: "page", detail: "Felhasználói esemény" }
+  });
+  const adminPlayback = await api(baseUrl, "/api/playbacks", {
+    method: "POST", cookie: adminCookie, body: { mediaType: "movie", tmdbId: 550 }
+  });
+  await api(baseUrl, `/api/activity/playbacks/${adminPlayback.data.playbackId}`, {
+    method: "PUT", cookie: adminCookie,
+    body: { title: "Admin film", season: null, episode: null, position: 42 }
+  });
+  const filteredActivity = await api(baseUrl, `/api/admin/activity?userId=${userId}`, { cookie: adminCookie });
+  assert.deepEqual(filteredActivity.data.events.map((event) => event.detail), ["Felhasználói esemény", "teszt keresés"]);
+  assert.deepEqual(filteredActivity.data.active.map((item) => item.title), ["Teszt sorozat"]);
+  const olderActivity = await api(baseUrl,
+    `/api/admin/activity?userId=${userId}&before=${filteredActivity.data.events[0].id}`, { cookie: adminCookie });
+  assert.deepEqual(olderActivity.data.events.map((event) => event.detail), ["teszt keresés"]);
+  const adminActivity = await api(baseUrl, `/api/admin/activity?userId=${adminUserId}`, { cookie: adminCookie });
+  assert.deepEqual(adminActivity.data.events.map((event) => event.detail), ["Admin esemény"]);
+  assert.deepEqual(adminActivity.data.active.map((item) => item.title), ["Admin film"]);
+  assert.equal((await api(baseUrl, "/api/admin/activity?userId=invalid", { cookie: adminCookie })).status, 400);
+  assert.equal((await api(baseUrl, `/api/admin/activity?userId=${userId}`, { cookie: userCookie })).status, 403);
+  await api(baseUrl, "/api/activity/preference", {
+    method: "PUT", cookie: adminCookie, body: { enabled: false }
+  });
+  assert.equal((await api(baseUrl, "/api/activity/preference", {
+    method: "PUT", cookie: userCookie, body: { enabled: false }
+  })).data.enabled, false);
+  await api(baseUrl, "/api/activity/events", {
+    method: "POST", cookie: userCookie, body: { kind: "search", detail: "nem menthető" }
+  });
+  await api(baseUrl, playbackPath, {
+    method: "PUT", cookie: userCookie,
+    body: { title: "Teszt sorozat", season: 2, episode: 4, position: 100 }
+  });
+  const disabledActivity = await api(baseUrl, "/api/admin/activity", { cookie: adminCookie });
+  assert.equal(disabledActivity.data.events.length, 0);
+  assert.equal(disabledActivity.data.active.length, 0);
+  assert.equal((await api(baseUrl, "/api/activity/preference", { cookie: userCookie })).data.enabled, false);
+  assert.equal((await api(baseUrl, "/api/activity/preference", {
+    method: "PUT", cookie: userCookie, body: { enabled: true }
+  })).data.enabled, true);
+  await api(baseUrl, "/api/activity/events", {
+    method: "POST", cookie: userCookie, body: { kind: "page", detail: "Nézet: movies" }
+  });
+  const resumedActivity = await api(baseUrl, "/api/admin/activity", { cookie: adminCookie });
+  assert.deepEqual(resumedActivity.data.events.map((event) => event.detail), ["Nézet: movies"]);
+  await api(baseUrl, playbackPath, {
+    method: "PUT", cookie: userCookie,
+    body: { title: "Teszt sorozat", season: 2, episode: 4, position: 100 }
+  });
+  const updatedActivity = await api(baseUrl, "/api/admin/activity", { cookie: adminCookie });
+  assert.equal(updatedActivity.data.active[0].position, 100);
+  await api(baseUrl, `/api/playbacks/${started.data.playbackId}`, { method: "DELETE", cookie: userCookie });
+  const stoppedActivity = await api(baseUrl, "/api/admin/activity", { cookie: adminCookie });
+  assert.equal(stoppedActivity.data.active.length, 0);
+  assert.equal(stoppedActivity.data.events.length, 1);
+
   const adminUsers = await api(baseUrl, "/api/admin/users", { cookie: adminCookie });
   assert.equal(adminUsers.status, 200);
   const listedUser = adminUsers.data.users.find((user) => user.id === userId);

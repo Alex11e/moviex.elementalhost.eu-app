@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const vm = require("node:vm");
 
 test("website hides the native cursor immediately", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
@@ -55,13 +56,32 @@ test("service worker cache includes the top-layer cursor", () => {
     path.join(__dirname, "..", "service-worker.js"),
     "utf8"
   );
-  assert.match(serviceWorker, /moviex-shell-v65/);
+  assert.match(serviceWorker, /moviex-shell-v75/);
 });
 
 test("service worker update bypasses HTTP cache", () => {
   const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
   assert.match(app, /updateViaCache:\s*"none"/);
   assert.match(app, /registration\.update\(\)/);
+});
+
+test("service worker precaches a fresh versioned video policy", async () => {
+  const worker = fs.readFileSync(path.join(__dirname, "..", "service-worker.js"), "utf8");
+  const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  const listeners = {};
+  let requests;
+  const context = {
+    self: { addEventListener(name, listener) { listeners[name] = listener; }, skipWaiting() {} },
+    caches: { async open() { return { addAll(items) { requests = items; } }; } },
+    Request: class { constructor(url, options) { this.url = url; this.cache = options.cache; } }
+  };
+  vm.runInNewContext(worker, context);
+  let installed;
+  listeners.install({ waitUntil(promise) { installed = promise; } });
+  await installed;
+  assert.match(html, /src="\.\/js\/video-source-policy\.js\?v=2"/);
+  assert.ok(requests.some((request) => request.url === "./js/video-source-policy.js?v=2"));
+  assert.ok(requests.every((request) => request.cache === "reload"));
 });
 
 test("animation reduction is enabled by default", () => {

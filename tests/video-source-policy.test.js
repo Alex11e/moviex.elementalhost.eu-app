@@ -76,3 +76,25 @@ test("local player links require the current origin and an exact video identifie
   assert.equal(policy.isLocalVideoPlayer("/player?v=not-an-id", origin), false);
   assert.equal(policy.isLocalVideoPlayer(`/admin?v=${id}`, origin), false);
 });
+
+test("local player checks remain compatible with an older cached policy helper", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  const start = app.indexOf("let warnedOutdatedVideoSourcePolicy = false;");
+  const end = app.indexOf("async function playVideoSource(", start);
+  let warnings = 0;
+  const origin = "http://localhost:5173";
+  const context = vm.createContext({
+    URL, window: { location: { origin }, moviexVideoSourcePolicy: {} },
+    console: { warn() { warnings++; } }
+  });
+  vm.runInContext(app.slice(start, end), context);
+  const id = "550e8400-e29b-41d4-a716-446655440000";
+  const policy = createPolicy();
+  for (const value of [
+    `/player?v=${id}`, `${origin}/player?v=${id}`, `https://other.example/player?v=${id}`,
+    `/player?v=${id}&extra=1`, "/player?v=not-an-id", `/admin?v=${id}`
+  ]) {
+    assert.equal(context.isLocalVideoPlayer(value), policy.isLocalVideoPlayer(value, origin));
+  }
+  assert.equal(warnings, 1);
+});

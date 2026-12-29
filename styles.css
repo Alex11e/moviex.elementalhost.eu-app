@@ -435,6 +435,15 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 5.2% 72px; }
 .local-video-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #101116; }
 .local-video-row strong { flex: 1 1 180px; overflow-wrap: anywhere; }
 .local-video-row small { color: var(--muted); }
+.settings-dialog.messages-dialog { width: min(840px, 94vw); max-height: 90vh; }
+.messages-layout { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(220px, 2fr); gap: 16px; }
+.messages-layout button { margin: 3px; }
+.messages-history { max-height: 40vh; min-height: 100px; overflow-y: auto; overflow-wrap: anywhere; }
+.messages-history p { padding: 8px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; }
+.messages-history .own-message { border-color: var(--accent); }
+#messages-input { display: block; width: 100%; }
+@media (max-width: 600px) { .messages-layout { grid-template-columns: 1fr; } }
+.catalog-merge-log { max-height: 240px; overflow: auto; overflow-wrap: anywhere; font-size: 12px; }
 .catalog-merge-field { display: grid; min-width: 220px; flex: 1; gap: 6px; color: #c5c7d0; font-size: 11px; }
 .catalog-merge-field select { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #101116; color: var(--text); }
 .catalog-merge-status { margin: 0; }
@@ -700,6 +709,18 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 5.2% 72px; }
 .admin-stats { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
 .admin-overview { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
 .settings-tabs { flex-wrap: wrap; }
+.activity-notice { padding: 8px 18px; background: #303524; color: #eef4d8; font-size: 13px; }
+.activity-notice[hidden] { display: none; }
+.activity-notice button { color: inherit; text-decoration: underline; background: transparent; border: 0; cursor: pointer; }
+.screen-share-indicator {
+  position: fixed; inset: auto 16px 16px auto; margin: 0; width: min(280px, calc(100vw - 32px));
+  padding: 12px; border: 1px solid var(--accent); border-radius: 12px;
+  background: #171920; color: #fff; z-index: 9999;
+}
+.screen-share-indicator[hidden] { display: none; }
+.screen-share-indicator strong, .screen-share-indicator span { display: block; }
+.screen-share-indicator video, #screen-share-remote { display: block; width: 100%; max-height: 60vh; background: #000; margin: 8px 0; }
+.screen-share-indicator video { max-height: 120px; }
 .admin-user-activity { color: var(--muted); font-size: 11px; }
 .admin-user-actions { display: flex; gap: 6px; }
 .admin-user-actions .button { min-height: 30px; padding: 5px 9px; font-size: 10px; }

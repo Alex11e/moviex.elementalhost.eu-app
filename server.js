@@ -19,6 +19,9 @@ const {
 const db = require("./db");
 const createCatalogMergeTools = require("./js/catalog-merge");
 const createLocalVideosRouter = require("./local-videos");
+const createDirectMessagesRouter = require("./direct-messages");
+const createActivityRouter = require("./activity");
+const createScreenShareRouter = require("./screen-share");
 
 const app = express();
 const ROOT = __dirname;
@@ -93,6 +96,8 @@ const STATIC_FILES = new Map([
   ["/js/passkey-utils.js", "js/passkey-utils.js"],
   ["/js/public-api.js", "js/public-api.js"],
   ["/js/video-source-policy.js", "js/video-source-policy.js"],
+  ["/js/local-video-player.js", "js/local-video-player.js"],
+  ["/vendor/hls.min.js", "node_modules/hls.js/dist/hls.min.js"],
   ["/js/tv-platform.js", "js/tv-platform.js"],
   ["/js/recap.js", "js/recap.js"],
   ["/js/catalog-filter.js", "js/catalog-filter.js"],
@@ -106,6 +111,8 @@ const STATIC_FILES = new Map([
   ["/js/turnstile.js", "js/turnstile.js"],
   ["/js/support-chat-widget.js", "js/support-chat-widget.js"],
   ["/js/support-chat.js", "js/support-chat.js"],
+  ["/js/direct-messages.js", "js/direct-messages.js"],
+  ["/js/screen-share.js", "js/screen-share.js"],
   ["/js/support-chat.css", "js/support-chat.css"]
 ]);
 const GENRES = {
@@ -986,9 +993,13 @@ function requireAdmin(request, response, next) {
   next();
 }
 
-app.use(createLocalVideosRouter({
+const localVideosRouter = createLocalVideosRouter({
   db, requireAuth, requireAdmin, logServerEvent, safeLogErrorMessage, recordAdminAudit, clearRequestBodyTimeout
-}));
+});
+app.use(localVideosRouter);
+app.use(createDirectMessagesRouter({ db, requireAuth }));
+app.use(createActivityRouter({ db, requireAuth, requireAdmin, playbackLeaseMs: PLAYBACK_LEASE_MS }));
+app.use(createScreenShareRouter({ db, requireAuth, requireAdmin }));
 
 function validEmail(value) {
   return typeof value === "string" && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
@@ -4432,6 +4443,14 @@ function logCatalogMergeJob(job, event, details = {}) {
     `catalog_auto_merge_${event}`, { jobId: job.id, ...details });
 }
 
+function checkCatalogMergeCancellation(job) {
+  if (job.cancelRequested) {
+    const error = new Error("Az adminisztrátor megszakította a folyamatot.");
+    error.code = "catalog_merge_cancelled";
+    throw error;
+  }
+}
+
 async function runCatalogMergeJob(job, actor) {
   try {
     logCatalogMergeJob(job, "started", { actorId: actor.id });
@@ -4439,12 +4458,14 @@ async function runCatalogMergeJob(job, actor) {
     const titles = rows.map((row) => JSON.parse(row.record_json));
     const { planCatalogMerges } = createCatalogMergeTools(catalogMergeRequest);
     const { plan, skipped, total } = await planCatalogMerges(titles, (progress) => {
+      checkCatalogMergeCancellation(job);
       if (progress.stage === "search") {
         job.current = progress.current;
         job.total = progress.total;
       }
       logCatalogMergeJob(job, progress.stage, progress);
     });
+    checkCatalogMergeCancellation(job);
     job.total = total;
     job.skipped = skipped.length;
     job.skippedExamples = skipped.slice(0, 10);
@@ -4455,6 +4476,7 @@ async function runCatalogMergeJob(job, actor) {
       total, planned: plan.length, skipped: skipped.length
     });
     for (const [index, item] of plan.entries()) {
+      checkCatalogMergeCancellation(job);
       const { source, target, episode, episodeTitle } = item;
       job.current = index + 1;
       logCatalogMergeJob(job, "merging", {
@@ -4488,6 +4510,7 @@ async function runCatalogMergeJob(job, actor) {
         logCatalogMergeJob(job, "merge_failed", { source: source.title, message });
       }
     }
+    checkCatalogMergeCancellation(job);
     job.phase = "completed";
     job.finishedAt = new Date().toISOString();
     logCatalogMergeJob(job, "completed", {
@@ -4496,16 +4519,37 @@ async function runCatalogMergeJob(job, actor) {
     await recordAdminAudit(actor, "catalog.auto_merge", job.id,
       `${job.merged} összevonva, ${job.skipped} kihagyva, ${job.failed} sikertelen`);
   } catch (error) {
-    job.phase = "failed";
+    job.phase = error.code === "catalog_merge_cancelled" ? "cancelled" : "failed";
     job.finishedAt = new Date().toISOString();
     job.error = safeLogErrorMessage(error);
-    logCatalogMergeJob(job, "failed", { message: job.error });
+    logCatalogMergeJob(job, job.phase, { message: job.error, merged: job.merged });
+    if (job.phase === "cancelled") {
+      try {
+        await recordAdminAudit(actor, "catalog.auto_merge_cancelled", job.id,
+          `${job.merged} összevonva a megszakítás előtt`);
+      } catch (auditError) {
+        logServerEvent("error", "catalog_auto_merge_audit_failed", {
+          jobId: job.id, error: safeLogErrorMessage(auditError)
+        });
+      }
+    }
   }
 }
 
 app.get("/api/admin/catalog/merge/auto", requireAdmin, (request, response) => {
   response.set("Cache-Control", "no-store");
   response.json({ job: catalogMergeJob });
+});
+
+app.post("/api/admin/catalog/merge/auto/cancel", requireAdmin, (request, response) => {
+  if (!catalogMergeJob || !["searching", "merging"].includes(catalogMergeJob.phase)) {
+    return response.status(409).json({ message: "Nem fut megszakítható összevonás." });
+  }
+  if (!catalogMergeJob.cancelRequested) {
+    catalogMergeJob.cancelRequested = true;
+    logCatalogMergeJob(catalogMergeJob, "cancellation_requested", { actorId: request.user.id });
+  }
+  response.status(202).json({ job: catalogMergeJob });
 });
 
 app.post("/api/admin/catalog/merge/auto", requireAdmin, (request, response) => {
@@ -4526,6 +4570,7 @@ app.post("/api/admin/catalog/merge/auto", requireAdmin, (request, response) => {
     merged: 0,
     skipped: 0,
     failed: 0,
+    cancelRequested: false,
     skippedExamples: [],
     failureExamples: [],
     mappings: [],
@@ -4886,12 +4931,10 @@ app.get("/tv/", (request, response, next) => {
 app.use((request, response, next) => {
   const filename = STATIC_FILES.get(request.path);
   if (!filename) return next();
-  const cacheControl = ["index.html", "app.js", "styles.css", "service-worker.js"].includes(filename)
-    ? filename === "app.js"
-      ? "no-cache"
-      : filename === "styles.css"
-        ? "public, max-age=300, stale-while-revalidate=86400"
-        : "no-cache"
+  const cacheControl = filename.endsWith(".js") || filename === "index.html"
+    ? "no-cache"
+    : filename === "styles.css"
+      ? "public, max-age=300, stale-while-revalidate=86400"
     : request.path === "/icon.svg"
       ? "public, max-age=86400"
       : "public, max-age=3600";
@@ -4993,6 +5036,7 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
 }
 
 db.initialize().then(initializeAdmin).then(() => {
+  localVideosRouter.startFolderScanner();
   const server = app.listen(PORT, HOST, () => {
     logServerEvent("info", "server_started", {
       host: HOST,

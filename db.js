@@ -20,6 +20,8 @@ if (driver === "sqlite") {
   sqlite = new Database(filename);
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("foreign_keys = ON");
+  sqlite.function("moviex_filename_contains", (filename, term) =>
+    Number(filename.toLocaleLowerCase("hu").includes(term.toLocaleLowerCase("hu"))));
 }
 
 function serializeSqlite(task) {
@@ -197,6 +199,13 @@ const db = {
           created_at TEXT NOT NULL,
           created_by INTEGER REFERENCES users(id) ON DELETE SET NULL
         );
+        CREATE TABLE IF NOT EXISTS folder_videos (
+          video_id TEXT PRIMARY KEY REFERENCES uploaded_videos(id) ON DELETE CASCADE,
+          path_hash TEXT NOT NULL UNIQUE,
+          relative_path TEXT NOT NULL,
+          mtime_ms INTEGER NOT NULL,
+          status TEXT NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS media_links (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -244,6 +253,39 @@ const db = {
           user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
           token TEXT NOT NULL UNIQUE,
           created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS direct_messages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          sender_id INTEGER NOT NULL,
+          recipient_id INTEGER NOT NULL,
+          body TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          read_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS direct_messages_sender_idx ON direct_messages(sender_id, id);
+        CREATE INDEX IF NOT EXISTS direct_messages_recipient_idx ON direct_messages(recipient_id, id);
+
+        CREATE TABLE IF NOT EXISTS activity_preferences (
+          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+        );
+        CREATE TABLE IF NOT EXISTS screen_share_preferences (
+          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+        );
+        CREATE TABLE IF NOT EXISTS activity_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL,
+          detail TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS activity_events_user_idx ON activity_events(user_id, id);
+        CREATE TABLE IF NOT EXISTS activity_playbacks (
+          playback_id TEXT PRIMARY KEY REFERENCES active_playbacks(playback_id) ON DELETE CASCADE,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          detail TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS email_log (
@@ -562,6 +604,16 @@ const db = {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
     await pool.query(`
+      CREATE TABLE IF NOT EXISTS folder_videos (
+        video_id CHAR(36) NOT NULL PRIMARY KEY,
+        path_hash CHAR(64) NOT NULL UNIQUE,
+        relative_path TEXT NOT NULL,
+        mtime_ms BIGINT NOT NULL,
+        status VARCHAR(16) NOT NULL,
+        CONSTRAINT folder_videos_video_fk FOREIGN KEY (video_id) REFERENCES uploaded_videos(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS media_links (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
         media_type VARCHAR(8) NOT NULL,
@@ -642,6 +694,53 @@ const db = {
         PRIMARY KEY (user_id),
         UNIQUE KEY shared_lists_token_unique (token),
         CONSTRAINT shared_lists_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS direct_messages (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        sender_id BIGINT UNSIGNED NOT NULL,
+        recipient_id BIGINT UNSIGNED NOT NULL,
+        body TEXT NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        read_at VARCHAR(32) NULL,
+        PRIMARY KEY (id),
+        KEY direct_messages_sender_idx (sender_id, id),
+        KEY direct_messages_recipient_idx (recipient_id, id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS activity_preferences (
+        user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+        enabled TINYINT UNSIGNED NOT NULL DEFAULT 1,
+        CONSTRAINT activity_preferences_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS screen_share_preferences (
+        user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+        enabled TINYINT UNSIGNED NOT NULL DEFAULT 1,
+        CONSTRAINT screen_share_preferences_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS activity_events (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        user_id BIGINT UNSIGNED NOT NULL,
+        kind VARCHAR(32) NOT NULL,
+        detail TEXT NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        KEY activity_events_user_idx (user_id, id),
+        CONSTRAINT activity_events_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS activity_playbacks (
+        playback_id CHAR(36) NOT NULL PRIMARY KEY,
+        user_id BIGINT UNSIGNED NOT NULL,
+        detail TEXT NOT NULL,
+        CONSTRAINT activity_playbacks_lease_fk FOREIGN KEY (playback_id) REFERENCES active_playbacks(playback_id) ON DELETE CASCADE,
+        CONSTRAINT activity_playbacks_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
     await pool.query(`

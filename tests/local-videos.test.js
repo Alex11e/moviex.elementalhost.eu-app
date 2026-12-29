@@ -22,11 +22,12 @@ test("admin uploads, shares, attaches and removes persistent local videos", asyn
   const base = `http://127.0.0.1:${port}`;
   let child;
   let output = "";
-  async function start() {
+  async function start(importDirectory = path.join(directory, "import")) {
     child = spawn(process.execPath, [path.join(__dirname, "..", "server.js")], {
       env: {
         ...process.env, DB_DRIVER: "sqlite", DATABASE_PATH: path.join(directory, "db.sqlite"),
         LOCAL_VIDEO_DIRECTORY: path.join(directory, "films"), LOCAL_VIDEO_MAX_BYTES: "64",
+        LOCAL_VIDEO_IMPORT_DIRECTORY: importDirectory === null ? "" : importDirectory,
         HOST: "127.0.0.1", PORT: String(port), ADMIN_EMAIL: "admin@example.com",
         ADMIN_PASSWORD: "AdminPassword123!", TURNSTILE_REQUIRED: "false"
       },
@@ -70,6 +71,9 @@ test("admin uploads, shares, attaches and removes persistent local videos", asyn
   }
 
   await start();
+  const helper = await fetch(`${base}/js/video-source-policy.js?v=2`);
+  assert.equal(helper.headers.get("cache-control"), "no-cache");
+  assert.match(await helper.text(), /isLocalVideoPlayer/);
   assert.equal((await api("/api/admin/local-videos")).status, 401);
   const login = await api("/api/auth/login", {
     method: "POST", json: { email: "admin@example.com", password: "AdminPassword123!" }
@@ -121,6 +125,22 @@ test("admin uploads, shares, attaches and removes persistent local videos", asyn
   });
   assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
   const { id, playerPath } = uploaded.body.video;
+  const second = await api("/api/admin/local-videos", {
+    method: "POST", raw: videoBytes.subarray(0, 12), filename: "Árvíz_100%.mp4", cookie
+  });
+  assert.equal(second.status, 201);
+  const results = await api("/api/admin/local-videos?q=100%25&sort=name", { cookie });
+  assert.deepEqual(results.body.videos.map((video) => video.filename), ["Árvíz_100%.mp4"]);
+  const noWildcard = await api("/api/admin/local-videos?q=_", { cookie });
+  assert.deepEqual(noWildcard.body.videos.map((video) => video.filename), ["Árvíz_100%.mp4"]);
+  const unicodeCase = await api(`/api/admin/local-videos?q=${encodeURIComponent("árvíz")}`, { cookie });
+  assert.deepEqual(unicodeCase.body.videos.map((video) => video.filename), ["Árvíz_100%.mp4"]);
+  const sized = await api("/api/admin/local-videos?sort=size", { cookie });
+  assert.deepEqual(sized.body.videos.map((video) => video.id), [id, second.body.video.id]);
+  assert.equal((await api("/api/admin/local-videos?sort=invalid", { cookie })).status, 400);
+  assert.equal((await api(`/api/admin/local-videos/${second.body.video.id}`, {
+    method: "DELETE", cookie
+  })).status, 200);
   for (const [filename, bytes] of [
     ["egy.webm", Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(8)])],
     ["ketto.mkv", Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(8)])],
@@ -211,4 +231,152 @@ test("admin uploads, shares, attaches and removes persistent local videos", asyn
   assert.equal((await api(`/api/admin/local-videos/${id}`, { method: "DELETE", cookie })).status, 200);
   assert.equal((await fetch(base + playerPath, { headers: { Cookie: cookie } })).status, 404);
   assert.deepEqual(fs.readdirSync(path.join(directory, "films")), []);
+
+  const viewer = await api("/api/auth/login", {
+    method: "POST", json: { email: "viewer@example.com", password: "UserPassword123!" }
+  });
+  assert.equal((await api("/api/admin/local-videos/scan", { cookie: viewer.cookie })).status, 403);
+  assert.equal((await api("/api/admin/local-videos/scan", { method: "POST" })).status, 401);
+  const nested = path.join(directory, "import", "Sorozat", "1. evad");
+  fs.mkdirSync(nested, { recursive: true });
+  const importedFile = path.join(nested, "Resz.mp4");
+  fs.writeFileSync(importedFile, videoBytes);
+  fs.writeFileSync(path.join(nested, "hibas.mp4"), "not-a-video-file");
+  fs.writeFileSync(path.join(nested, "resz.upload"), videoBytes);
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(importedFile, old, old);
+  fs.utimesSync(path.join(nested, "hibas.mp4"), old, old);
+  const outside = path.join(directory, "outside");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, "outside.mp4"), videoBytes);
+  fs.utimesSync(path.join(outside, "outside.mp4"), old, old);
+  try {
+    fs.symlinkSync(outside, path.join(directory, "import", "link"), process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (!["EPERM", "EACCES", "ENOSYS"].includes(error.code)) throw error;
+    t.diagnostic(`Symbolic link test unavailable: ${error.code}`);
+  }
+  const scan = await api("/api/admin/local-videos/scan", { method: "POST", cookie });
+  assert.equal(scan.status, 200);
+  assert.equal(scan.body.stats.added, 1);
+  assert.equal(scan.body.stats.invalid, 1);
+  let library = await api("/api/admin/local-videos", { cookie });
+  assert.equal(library.body.videos.length, 1);
+  const imported = library.body.videos[0];
+  assert.equal(imported.origin, "folder");
+  assert.equal(imported.folderPath, path.join("Sorozat", "1. evad", "Resz.mp4"));
+  assert.equal(imported.availability, "available");
+  assert.equal((await fetch(base + imported.playerPath)).status, 401);
+  const importedRange = await fetch(`${base}/local-video/${imported.id}`, {
+    headers: { Cookie: viewer.cookie, Range: "bytes=4-9" }
+  });
+  assert.equal(importedRange.status, 206);
+  assert.deepEqual(Buffer.from(await importedRange.arrayBuffer()), videoBytes.subarray(4, 10));
+  assert.equal((await fetch(`${base}/local-video/${imported.id}`, {
+    headers: { Cookie: viewer.cookie, Range: "bytes=1000-1001" }
+  })).status, 416);
+  assert.equal((await fetch(`${base}/local-video/${imported.id}`, {
+    method: "HEAD", headers: { Cookie: viewer.cookie }
+  })).headers.get("content-length"), String(videoBytes.length));
+  assert.equal((await api(`/api/admin/local-videos/${imported.id}/attach`, {
+    method: "POST", cookie, json: { mediaType: "tv", tmdbId: 200, seasonNumber: 1, episodeNumber: 2 }
+  })).status, 201);
+  assert.equal((await api(`/api/admin/local-videos/${imported.id}`, { method: "DELETE", cookie })).status, 409);
+  assert.deepEqual(fs.readFileSync(importedFile), videoBytes);
+  assert.equal((await api("/api/admin/local-videos/scan", { method: "POST", cookie })).body.stats.added, 0);
+
+  fs.appendFileSync(importedFile, Buffer.from("extra"));
+  assert.equal((await fetch(`${base}/local-video/${imported.id}`, { headers: { Cookie: viewer.cookie } })).status, 409);
+  await api("/api/admin/local-videos/scan", { method: "POST", cookie });
+  library = await api("/api/admin/local-videos", { cookie });
+  assert.equal(library.body.videos[0].availability, "changing");
+  fs.utimesSync(importedFile, old, old);
+  await api("/api/admin/local-videos/scan", { method: "POST", cookie });
+  assert.equal((await fetch(`${base}/local-video/${imported.id}`, { headers: { Cookie: viewer.cookie } })).status, 200);
+  const movedFile = `${importedFile}.moved`;
+  fs.renameSync(importedFile, movedFile);
+  await api("/api/admin/local-videos/scan", { method: "POST", cookie });
+  library = await api("/api/admin/local-videos", { cookie });
+  assert.equal(library.body.videos[0].availability, "missing");
+  assert.equal((await fetch(`${base}/local-video/${imported.id}`, { headers: { Cookie: viewer.cookie } })).status, 404);
+  fs.renameSync(movedFile, importedFile);
+  await api("/api/admin/local-videos/scan", { method: "POST", cookie });
+  assert.equal((await api("/api/admin/local-videos", { cookie })).body.videos[0].id, imported.id);
+
+  await stop();
+  await start();
+  await api("/api/admin/local-videos/scan", { method: "POST", cookie });
+  assert.equal((await api("/api/admin/local-videos", { cookie })).body.videos[0].id, imported.id);
+  const automatic = path.join(nested, "Automatikus.mp4");
+  fs.writeFileSync(automatic, videoBytes);
+  fs.utimesSync(automatic, old, old);
+  let found = false;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const result = await api("/api/admin/local-videos", { cookie });
+    if (result.body.videos.some((video) => video.filename === "Automatikus.mp4")) {
+      found = true;
+      break;
+    }
+  }
+  assert.ok(found, `The running server should automatically discover new folder videos: ${output}`);
+  assert.deepEqual(fs.readFileSync(automatic), videoBytes);
+  const newRoot = path.join(directory, "another-import");
+  const replacementDir = path.join(newRoot, "Sorozat", "1. evad");
+  fs.mkdirSync(replacementDir, { recursive: true });
+  const replacement = path.join(replacementDir, "Resz.mp4");
+  fs.copyFileSync(importedFile, replacement);
+  fs.utimesSync(replacement, old, old);
+  await stop();
+  await start(newRoot);
+  await api("/api/admin/local-videos/scan", { method: "POST", cookie });
+  assert.equal((await fetch(`${base}/local-video/${imported.id}`, { headers: { Cookie: viewer.cookie } })).status, 404);
+  library = await api("/api/admin/local-videos", { cookie });
+  assert.ok(library.body.videos.some((video) => video.filename === "Resz.mp4" && video.id !== imported.id && video.availability === "available"));
+  assert.ok(library.body.videos.some((video) => video.id === imported.id && video.availability === "missing"));
+  assert.ok(fs.existsSync(importedFile));
+  assert.ok(fs.existsSync(replacement));
+
+  await stop();
+  await start(null);
+  const defaultScan = await api("/api/admin/local-videos/scan", { method: "POST", cookie });
+  assert.equal(defaultScan.body.directory, path.join(directory, "films"));
+  const sharedUpload = await api("/api/admin/local-videos", {
+    method: "POST", raw: videoBytes, filename: "Feltoltott.mp4", cookie
+  });
+  assert.equal(sharedUpload.status, 201);
+  const managedFile = path.join(directory, "films", `${sharedUpload.body.video.id}.mp4`);
+  fs.utimesSync(managedFile, old, old);
+  const sharedDir = path.join(directory, "films", "Sajat filmek");
+  fs.mkdirSync(sharedDir);
+  const sharedFile = path.join(sharedDir, "Eredeti.mp4");
+  fs.writeFileSync(sharedFile, videoBytes);
+  fs.utimesSync(sharedFile, old, old);
+  const pendingId = "a6934f6e-09c8-4ed1-8a77-7ce15a68d032";
+  const pendingFile = path.join(directory, "films", `${pendingId}.mp4`);
+  const pendingMarker = path.join(directory, "films", `${pendingId}.uploading`);
+  fs.writeFileSync(pendingFile, videoBytes);
+  fs.writeFileSync(pendingMarker, "");
+  fs.utimesSync(pendingFile, old, old);
+  assert.equal((await api("/api/admin/local-videos/scan", { method: "POST", cookie })).body.stats.added, 1);
+  library = await api("/api/admin/local-videos", { cookie });
+  assert.equal(library.body.videos.filter((video) => video.filename === "Feltoltott.mp4").length, 1);
+  assert.ok(!library.body.videos.some((video) => video.filename === `${pendingId}.mp4`));
+  const shared = library.body.videos.find((video) => video.filename === "Eredeti.mp4");
+  assert.equal(shared.origin, "folder");
+  assert.equal((await api(`/api/admin/local-videos/${shared.id}`, { method: "DELETE", cookie })).status, 409);
+  fs.unlinkSync(pendingMarker);
+  assert.equal((await api("/api/admin/local-videos/scan", { method: "POST", cookie })).body.stats.added, 1);
+  library = await api("/api/admin/local-videos", { cookie });
+  assert.equal(library.body.videos.find((video) => video.filename === `${pendingId}.mp4`).origin, "folder");
+  assert.equal((await api("/api/admin/local-videos/scan", { method: "POST", cookie })).body.stats.added, 0);
+  assert.deepEqual(fs.readFileSync(sharedFile), videoBytes);
+  assert.deepEqual(fs.readFileSync(pendingFile), videoBytes);
+
+  await stop();
+  await start(directory);
+  assert.equal((await api("/api/admin/local-videos/scan", { method: "POST", cookie })).status, 200);
+  library = await api("/api/admin/local-videos", { cookie });
+  assert.equal(library.body.videos.filter((video) => video.filename === "Feltoltott.mp4").length, 1);
+  assert.deepEqual(fs.readFileSync(sharedFile), videoBytes);
 });

@@ -239,7 +239,85 @@ function openSettingsDialog(tab = "playback") {
   if (!dialogElement.open) dialogElement.showModal();
 }
 
+let activityUserId = null;
+let activityEnabled = false;
+let activityPreferenceVersion = 0;
+
+async function syncActivityPreference() {
+  const userId = currentUser?.id ?? null;
+  const version = ++activityPreferenceVersion;
+  activityUserId = userId;
+  activityEnabled = false;
+  document.querySelector("#activity-notice").hidden = true;
+  const checkbox = document.querySelector("#account-activity-enabled");
+  const submit = document.querySelector("#account-activity-submit");
+  checkbox.disabled = true;
+  submit.disabled = true;
+  if (!userId) return;
+  try {
+    const result = await requestApi("/activity/preference", { deduplicate: false });
+    if (version !== activityPreferenceVersion || currentUser?.id !== userId) return;
+    activityEnabled = result.enabled;
+    checkbox.checked = result.enabled;
+    checkbox.disabled = false;
+    submit.disabled = false;
+    document.querySelector("#activity-notice").hidden = !result.enabled;
+    setAccountStatus("#account-activity-error", "");
+  } catch (error) {
+    if (version === activityPreferenceVersion) {
+      setAccountStatus("#account-activity-error", `Az aktivitás beállítása nem tölthető be: ${error.message}`, true);
+      showToast(`Az aktivitás beállítása nem tölthető be: ${error.message}`);
+    }
+  }
+}
+
+function trackActivity(kind, detail) {
+  if (!currentUser || !activityEnabled || activityUserId !== currentUser.id || !detail) return;
+  void requestApi("/activity/events", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind, detail: String(detail).slice(0, 300) })
+  }).catch((error) => console.warn("Az aktivitási eseményt nem sikerült menteni:", error.message));
+}
+
+document.querySelector("#activity-open-settings").addEventListener("click", () => openSettingsDialog("account"));
+document.querySelector("#account-activity-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!currentUser) return;
+  const userId = currentUser.id;
+  const checkbox = document.querySelector("#account-activity-enabled");
+  const enabled = checkbox.checked;
+  const submit = document.querySelector("#account-activity-submit");
+  const version = ++activityPreferenceVersion;
+  activityEnabled = false;
+  checkbox.disabled = true;
+  submit.disabled = true;
+  setAccountStatus("#account-activity-error", "");
+  try {
+    const result = await requestApi("/activity/preference", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled })
+    });
+    if (version !== activityPreferenceVersion || currentUser?.id !== userId) return;
+    activityEnabled = result.enabled;
+    document.querySelector("#activity-notice").hidden = !result.enabled;
+    setAccountStatus("#account-activity-status", result.enabled
+      ? "Az aktivitás megosztása bekapcsolva."
+      : "Az aktivitás megosztása kikapcsolva, a gyűjtött események törölve.");
+  } catch (error) {
+    if (version === activityPreferenceVersion) {
+      await syncActivityPreference();
+      setAccountStatus("#account-activity-error", error.message, true);
+    }
+  } finally {
+    if (version === activityPreferenceVersion && currentUser?.id === userId) {
+      checkbox.disabled = false;
+      submit.disabled = false;
+    }
+  }
+});
+
 function navigateToView(nextView) {
+  trackActivity("page", `Nézet: ${nextView}`);
   const update = () => {
     view = nextView;
     query = "";
@@ -479,17 +557,18 @@ function getPublicApiCacheTtl(path) {
 }
 
 async function requestApi(path, options = {}) {
-  const method = (options.method || "GET").toUpperCase();
-  const cacheTtlMs = method === "GET" ? getPublicApiCacheTtl(path) : 0;
-  if (cacheTtlMs && typeof window.moviexRequestJson === "function" && !options.headers) {
+  const { deduplicate = true, ...fetchOptions } = options;
+  const method = (fetchOptions.method || "GET").toUpperCase();
+  const cacheTtlMs = method === "GET" && deduplicate ? getPublicApiCacheTtl(path) : 0;
+  if (cacheTtlMs && typeof window.moviexRequestJson === "function" && !fetchOptions.headers) {
     return window.moviexRequestJson(`${API_BASE}${path}`, { cacheTtlMs });
   }
-  if (method === "GET") {
+  if (method === "GET" && deduplicate) {
     requestApi.inflight ||= new Map();
     if (requestApi.inflight.has(path)) return requestApi.inflight.get(path);
   }
   const inflight = (async () => {
-    const response = await fetch(`${API_BASE}${path}`, { credentials: "same-origin", ...options });
+    const response = await fetch(`${API_BASE}${path}`, { credentials: "same-origin", ...fetchOptions });
     const body = await response.json();
     if (!response.ok) {
       const error = new Error(body.message || "Nem sikerült betölteni az adatokat.");
@@ -498,11 +577,11 @@ async function requestApi(path, options = {}) {
     }
     return body;
   })();
-  if (method === "GET") requestApi.inflight.set(path, inflight);
+  if (method === "GET" && deduplicate) requestApi.inflight.set(path, inflight);
   try {
     return await inflight;
   } finally {
-    if (method === "GET") requestApi.inflight.delete(path);
+    if (method === "GET" && deduplicate) requestApi.inflight.delete(path);
   }
 }
 
@@ -1751,6 +1830,7 @@ function currentUserDisplayName() {
 
 function updateAccountUi() {
   const loggedIn = Boolean(currentUser);
+  if ((currentUser?.id ?? null) !== activityUserId) void syncActivityPreference();
   const isAdmin = currentUser?.role === "admin";
   const displayName = loggedIn ? currentUserDisplayName() : "";
   document.querySelector(".profile-avatar").textContent = loggedIn
@@ -1770,6 +1850,8 @@ function updateAccountUi() {
   renderPlaybackDevicePicker();
   document.querySelector("#profile-login-link").hidden = loggedIn;
   document.querySelector("#profile-logout-link").hidden = !loggedIn;
+  window.moviexMessages?.setUser(currentUser);
+  window.moviexScreenShare?.setUser(currentUser);
 }
 
 function setAccountStatus(selector, message, isError = false) {
@@ -1799,6 +1881,8 @@ function updateAccountSettingsVisibility() {
 async function loadAccountSettings() {
   updateAccountSettingsVisibility();
   if (!currentUser) return;
+  await syncActivityPreference();
+  void window.moviexScreenShare?.loadPreference();
   try {
     const result = await requestApi("/auth/sessions");
     document.querySelector("#account-session-count").textContent = String(result.activeSessions);
@@ -2868,6 +2952,7 @@ async function toggleSaved(key) {
         ? `/favorites/${encodeURIComponent(film.mediaType)}/${encodeURIComponent(film.tmdbId)}`
         : "/favorites";
       await requestApi(route, options);
+      trackActivity("list", `${saved.has(key) ? "Eltávolítva" : "Listához adva"}: ${film.title}`);
     }
     if (saved.has(key)) {
       saved.delete(key);
@@ -2902,6 +2987,7 @@ async function updateWatchlistStatus(key, status) {
         })
       });
       saved.set(key, result.favorite);
+      trackActivity("list", `Listaállapot: ${film.title} · ${status}`);
     } else {
       saved.set(key, updated);
       guestSaved.set(key, updated);
@@ -2929,7 +3015,102 @@ function showAdminSection(section) {
   const content = document.querySelector(".admin-content");
   if (content) content.scrollTop = 0;
   if (target === "videos") renderLocalVideoTarget();
+  if (target === "activity") {
+    activityBrowsingHistory = false;
+    void loadAdminActivity(false, true);
+  }
 }
+
+let activityBefore = null;
+let activityLoading = false;
+let activityBrowsingHistory = false;
+let activityRequestVersion = 0;
+function renderActivityUserFilter() {
+  const select = document.querySelector("#admin-activity-user");
+  if (!select) return;
+  const selected = select.value;
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = "Minden felhasználó";
+  select.replaceChildren(all);
+  for (const user of adminUsers) {
+    const option = document.createElement("option");
+    option.value = String(user.id);
+    option.textContent = user.displayName ? `${user.displayName} · ${user.email}` : user.email;
+    select.append(option);
+  }
+  select.value = [...select.options].some((option) => option.value === selected) ? selected : "";
+  window.moviexScreenShare?.updateRequestButton();
+  if (selected && !select.value && adminDialog.open &&
+      !document.querySelector('[data-admin-panel="activity"]').hidden) {
+    activityBefore = null;
+    activityBrowsingHistory = false;
+    void loadAdminActivity(false, true);
+  }
+}
+
+async function loadAdminActivity(append = false, force = false) {
+  if ((activityLoading && !force) || !currentUser || currentUser.role !== "admin") return;
+  const userId = currentUser.id;
+  const selectedUser = document.querySelector("#admin-activity-user").value;
+  const version = ++activityRequestVersion;
+  activityLoading = true;
+  const errorElement = document.querySelector("#admin-activity-error");
+  errorElement.hidden = true;
+  try {
+    const params = new URLSearchParams();
+    if (selectedUser) params.set("userId", selectedUser);
+    if (append && activityBefore) params.set("before", String(activityBefore));
+    const suffix = params.toString();
+    const result = await requestApi(`/admin/activity${suffix ? `?${suffix}` : ""}`, { deduplicate: false });
+    if (version !== activityRequestVersion || currentUser?.id !== userId ||
+        currentUser.role !== "admin" || !adminDialog.open) return;
+    const active = document.querySelector("#admin-activity-active");
+    active.replaceChildren();
+    for (const item of result.active) {
+      const row = document.createElement("p");
+      const episode = item.season === null ? "" : ` · ${item.season}. évad · ${item.episode}. epizód`;
+      const position = item.position === null ? "idő nem elérhető" : formatPlaybackPosition(item.position);
+      row.textContent = `${item.displayName} · ${item.title}${episode} · ${position}`;
+      active.append(row);
+    }
+    if (!result.active.length) active.textContent = "Nincs a szűrésnek megfelelő megosztott aktív lejátszás.";
+    const list = document.querySelector("#admin-activity-events");
+    if (!append) list.replaceChildren();
+    for (const item of result.events) {
+      const row = document.createElement("p");
+      const date = new Date(item.createdAt).toLocaleString("hu-HU");
+      row.textContent = `${date} · ${item.displayName} · ${item.detail}`;
+      list.append(row);
+    }
+    if (!append && !result.events.length) list.textContent = "Nincs a szűrésnek megfelelő megosztott aktivitás.";
+    activityBefore = result.events.length ? result.events[result.events.length - 1].id : null;
+    document.querySelector("#admin-activity-more").hidden = !result.hasMore;
+  } catch (error) {
+    if (version === activityRequestVersion && currentUser?.id === userId) {
+      errorElement.textContent = `Az aktivitás betöltése nem sikerült: ${error.message}`;
+      errorElement.hidden = false;
+    }
+  } finally {
+    if (version === activityRequestVersion) activityLoading = false;
+  }
+}
+document.querySelector("#refresh-admin-activity")?.addEventListener("click", () => {
+  activityBrowsingHistory = false;
+  void loadAdminActivity(false, true);
+});
+document.querySelector("#admin-activity-more")?.addEventListener("click", () => {
+  activityBrowsingHistory = true;
+  void loadAdminActivity(true);
+});
+document.querySelector("#admin-activity-user")?.addEventListener("change", () => {
+  activityBefore = null;
+  activityBrowsingHistory = false;
+  document.querySelector("#admin-activity-active").replaceChildren();
+  document.querySelector("#admin-activity-events").replaceChildren();
+  document.querySelector("#admin-activity-more").hidden = true;
+  void loadAdminActivity(false, true);
+});
 
 async function loadAdminPanel() {
   const errorElement = document.querySelector("#admin-error");
@@ -2951,6 +3132,7 @@ async function loadAdminPanel() {
         ? `${stats.failedEmails} sikertelen`
         : "naplózott üzenet";
     adminUsers = result.users;
+    renderActivityUserFilter();
     renderAdminUsers();
     void refreshAdminHealth();
     void loadAdminReviews();
@@ -3026,7 +3208,10 @@ function syncAdminOverviewTimer() {
   }
   if (adminDialog?.open) {
     adminOverviewTimer = setInterval(() => {
-      if (!document.hidden) void refreshAdminHealth();
+      if (!document.hidden) {
+        void refreshAdminHealth();
+        if (!activityBrowsingHistory && !document.querySelector('[data-admin-panel="activity"]').hidden) void loadAdminActivity();
+      }
     }, 30000);
   }
 }
@@ -3087,6 +3272,7 @@ function renderAdminUsers() {
       <td><span class="admin-session-pill ${sessionCount ? "is-online" : "is-offline"}">${sessionCount} aktív</span></td>
       <td>${escapeHtml(date)}</td>
       <td class="admin-user-actions">
+        <button type="button" class="button button-quiet" data-admin-user-message="${user.id}"${isSelf ? " disabled" : ""}>Üzenet</button>
         <button type="button" class="button button-quiet" data-admin-user-reset="${user.id}" title="Jelszó-visszaállító e-mail küldése">Jelszó-link</button>
         <button type="button" class="button button-quiet" data-admin-user-logout="${user.id}"${logoutDisabled}>Kiléptetés</button>
         <button type="button" class="button button-quiet admin-danger" data-admin-user-delete="${user.id}"${deleteDisabled}>Törlés</button>
@@ -3671,11 +3857,15 @@ async function applyCatalogMergeMappings(job) {
 async function refreshCatalogMergeJob() {
   clearTimeout(catalogMergePollTimer);
   const button = document.querySelector("#catalog-merge-auto");
+  const cancel = document.querySelector("#catalog-merge-cancel");
   const status = document.querySelector("#catalog-merge-auto-status");
   try {
     const { job } = await requestApi("/admin/catalog/merge/auto");
     if (!job) {
       button.disabled = false;
+      cancel.hidden = true;
+      document.querySelector("#catalog-merge-log-panel").hidden = true;
+      document.querySelector("#catalog-merge-log").replaceChildren();
       return;
     }
     if (catalogMergeSeenJob !== job.id) {
@@ -3687,15 +3877,31 @@ async function refreshCatalogMergeJob() {
       console.info("[Automatikus összevonás]", entry);
       catalogMergeSeenSequence = entry.sequence;
     }
+    const logPanel = document.querySelector("#catalog-merge-log-panel");
+    const log = document.querySelector("#catalog-merge-log");
+    logPanel.hidden = !job.events.length;
+    log.replaceChildren(...job.events.map((entry) => {
+      const item = document.createElement("li");
+      const { time, event, sequence, ...details } = entry;
+      item.textContent = `${time} · ${event} · ${JSON.stringify(details)}`;
+      return item;
+    }));
     const active = job.phase === "searching" || job.phase === "merging";
     button.disabled = active;
+    cancel.hidden = !active;
+    cancel.disabled = job.cancelRequested;
     status.hidden = false;
-    if (job.phase === "searching") {
+    if (active && job.cancelRequested) {
+      status.textContent = "Megszakítás folyamatban; az éppen futó művelet befejeződhet.";
+    } else if (job.phase === "searching") {
       status.textContent = `Háttérben keresés: ${job.current} / ${job.total || "?"}. A lap bezárható.`;
     } else if (job.phase === "merging") {
       status.textContent = `Háttérben összevonás: ${job.current} / ${job.planned}. Kész: ${job.merged}, sikertelen: ${job.failed}.`;
     } else {
-      status.textContent = `${job.phase === "failed" ? `A folyamat leállt: ${job.error}.` : "A folyamat befejeződött."} ` +
+      const outcome = job.phase === "failed" ? `A folyamat leállt: ${job.error}.`
+        : job.phase === "cancelled" ? "A folyamat megszakadt; a már elkészült összevonások megmaradtak."
+          : "A folyamat befejeződött.";
+      status.textContent = `${outcome} ` +
         `Összevonva: ${job.merged}, kihagyva: ${job.skipped}, sikertelen: ${job.failed}. ` +
         [...job.failureExamples.map((item) => `${item.title}: ${item.message}`),
           ...job.skippedExamples.map((item) => `${item.title}: ${item.reason}`)].slice(0, 5).join("; ");
@@ -3797,7 +4003,11 @@ async function loadUserRequests() {
 
 let localVideoOffset = 0;
 let localVideoLoading = false;
+let localVideoReloadPending = false;
+let localVideoQuery = "";
+let localVideoSort = "newest";
 let localVideoMaxBytes = 10 * 1024 ** 3;
+let localVideoScanVersion = null;
 
 function localVideoStatus(message) {
   const status = document.querySelector("#local-video-status");
@@ -3823,8 +4033,20 @@ function renderLocalVideoTarget() {
     : `Kiválasztott adatlap: ${name} · válassz évadot és epizódot.`;
 }
 
+function renderLocalVideoScan(scan) {
+  const info = document.querySelector("#local-video-folder-info");
+  const stats = scan.stats;
+  const summary = stats
+    ? ` Utolsó beolvasás: ${stats.added} új, ${stats.updated} frissített, ${stats.waiting} várakozik, ${stats.invalid} hibás, ${stats.missing} hiányzik.`
+    : " Az első beolvasás folyamatban van.";
+  info.textContent = `Figyelt szervermappa: ${scan.directory}.${summary}${scan.error ? ` ${scan.error}` : ""}`;
+}
+
 async function loadLocalVideoLibrary(reset = true) {
-  if (localVideoLoading) return;
+  if (localVideoLoading) {
+    if (reset) localVideoReloadPending = true;
+    return;
+  }
   localVideoLoading = true;
   const list = document.querySelector("#local-video-list");
   const more = document.querySelector("#local-video-more");
@@ -3834,7 +4056,11 @@ async function loadLocalVideoLibrary(reset = true) {
       list.replaceChildren();
       more.hidden = true;
     }
-    const result = await requestApi(`/admin/local-videos?offset=${localVideoOffset}`);
+    const scan = await requestApi("/admin/local-videos/scan");
+    renderLocalVideoScan(scan);
+    const params = new URLSearchParams({ offset: String(localVideoOffset), q: localVideoQuery, sort: localVideoSort });
+    const result = await requestApi(`/admin/local-videos?${params}`);
+    localVideoScanVersion = scan.version;
     localVideoMaxBytes = result.maxBytes;
     for (const video of result.videos) {
       const row = document.createElement("div");
@@ -3842,7 +4068,14 @@ async function loadLocalVideoLibrary(reset = true) {
       const title = document.createElement("strong");
       title.textContent = video.filename;
       const size = document.createElement("small");
-      size.textContent = `${(video.size / 1024 ** 2).toFixed(1)} MB`;
+      const availability = {
+        missing: "hiányzik a mappából",
+        changing: "másolás vagy módosítás folyamatban",
+        invalid: "érvénytelen videófájl"
+      };
+      size.textContent = `${(video.size / 1024 ** 2).toFixed(1)} MB${video.origin === "folder"
+        ? ` · Szervermappa: ${video.folderPath}${video.availability !== "available" ? ` · ${availability[video.availability] || "nem elérhető"}` : ""}`
+        : " · Feltöltött fájl"}`;
       const link = document.createElement("a");
       link.href = new URL(video.playerPath, window.location.origin).href;
       link.textContent = "Lejátszó";
@@ -3858,38 +4091,64 @@ async function loadLocalVideoLibrary(reset = true) {
       attach.className = "button button-quiet";
       attach.textContent = "Hozzáadás a kiválasztott adatlaphoz";
       attach.dataset.attachLocalVideo = video.id;
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "button button-quiet";
-      remove.textContent = "Fájl törlése";
-      remove.dataset.deleteLocalVideo = video.id;
-      row.append(title, size, link, copy, attach, remove);
+      attach.disabled = video.availability !== "available";
+      row.append(title, size, link, copy, attach);
+      if (video.origin !== "folder") {
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "button button-quiet";
+        remove.textContent = "Fájl törlése";
+        remove.dataset.deleteLocalVideo = video.id;
+        row.append(remove);
+      }
       list.append(row);
     }
     localVideoOffset += result.videos.length;
-    if (reset && !result.videos.length) list.textContent = "Még nincs feltöltött videó.";
+    if (reset && !result.videos.length) list.textContent = localVideoQuery
+      ? "Nincs a keresésnek megfelelő videó." : "Még nincs videó a könyvtárban.";
     more.hidden = !result.hasMore;
   } catch (error) {
     localVideoStatus(`A videók betöltése nem sikerült: ${error.message}`);
     console.error("Saját videók betöltése sikertelen:", error);
   } finally {
     localVideoLoading = false;
+    if (localVideoReloadPending) {
+      localVideoReloadPending = false;
+      void loadLocalVideoLibrary();
+    }
   }
 }
 
 function uploadLocalVideo(file) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
+    let inactivityTimer;
+    let sent = false;
+    let lastLoaded = -1;
+    const watchInactivity = () => {
+      clearTimeout(inactivityTimer);
+      inactivityTimer = setTimeout(() => {
+        localVideoStatus(sent
+          ? "A szerver még menti a videót. Hagyd nyitva a lapot; ha a kapcsolat megszakad, újra kell indítani a feltöltést."
+          : "A feltöltés 30 másodperce nem haladt. Ellenőrizd a kapcsolatot, és hagyd nyitva a lapot.");
+      }, 30000);
+    };
     request.open("POST", `${API_BASE}/admin/local-videos`);
     request.setRequestHeader("Content-Type", "application/octet-stream");
     request.setRequestHeader("X-Video-Filename", encodeURIComponent(file.name));
     request.upload.addEventListener("progress", (event) => {
-      if (!event.lengthComputable) return;
-      const percent = Math.floor(event.loaded / event.total * 100);
+      if (!event.lengthComputable || event.total <= 0 || event.loaded <= lastLoaded) return;
+      lastLoaded = event.loaded;
+      const percent = Math.floor(event.loaded / event.total * 1000) / 10;
       document.querySelector("#local-video-progress").value = percent;
-      localVideoStatus(`Feltöltés: ${percent}%${percent === 100 ? " – fájl mentése…" : ""}`);
+      const loaded = (event.loaded / 1024 ** 2).toFixed(1);
+      const total = (event.total / 1024 ** 2).toFixed(1);
+      sent = event.loaded === event.total;
+      localVideoStatus(`Feltöltés: ${percent.toFixed(1)}% · ${loaded} / ${total} MB${sent ? " – fájl mentése…" : ""}`);
+      watchInactivity();
     });
     request.addEventListener("load", () => {
+      clearTimeout(inactivityTimer);
       let result;
       try { result = JSON.parse(request.responseText); } catch {
         return reject(new Error(`A szerver érvénytelen választ adott (HTTP ${request.status}).`));
@@ -3899,9 +4158,21 @@ function uploadLocalVideo(file) {
       }
       resolve(result.video);
     });
-    request.addEventListener("error", () => reject(new Error("A kapcsolat megszakadt feltöltés közben.")));
-    request.addEventListener("abort", () => reject(new Error("A feltöltés megszakadt.")));
-    request.send(file);
+    request.addEventListener("error", () => {
+      clearTimeout(inactivityTimer);
+      reject(new Error("A kapcsolat megszakadt feltöltés közben."));
+    });
+    request.addEventListener("abort", () => {
+      clearTimeout(inactivityTimer);
+      reject(new Error("A feltöltés megszakadt."));
+    });
+    watchInactivity();
+    try {
+      request.send(file);
+    } catch (error) {
+      clearTimeout(inactivityTimer);
+      reject(error);
+    }
   });
 }
 
@@ -4374,10 +4645,13 @@ async function beginPlaybackLease(film, seasonNumber = null, episodeNumber = nul
     });
     currentPlaybackId = result.playbackId;
     currentPlaybackKey = key;
+    trackActivity("watch", `Lejátszó megnyitva: ${film.title}${seasonNumber === null ? "" : ` · ${seasonNumber}. évad · ${episodeNumber}. epizód`}`);
+    void syncPlaybackActivity(result.playbackId, film, seasonNumber, episodeNumber, false);
     playbackHeartbeat = setInterval(async () => {
       if (!currentPlaybackId) return;
       try {
         await requestApi(`/playbacks/${encodeURIComponent(currentPlaybackId)}`, { method: "PATCH" });
+        void syncPlaybackActivity(currentPlaybackId, film, seasonNumber, episodeNumber);
       } catch (error) {
         clearInterval(playbackHeartbeat);
         playbackHeartbeat = null;
@@ -4390,6 +4664,28 @@ async function beginPlaybackLease(film, seasonNumber = null, episodeNumber = nul
   } catch (error) {
     showToast(error.message);
     return false;
+  }
+}
+
+async function syncPlaybackActivity(playbackId, film, season, episode, readPosition = true) {
+  if (!activityEnabled || !currentUser || currentPlaybackId !== playbackId) return;
+  const frame = document.querySelector(season === null ? "#trailer-frame" : "#watch-player-frame");
+  let video = frame?.querySelector("video");
+  const iframe = frame?.querySelector("iframe");
+  if (!video && iframe && isLocalVideoPlayer(iframe.src)) {
+    video = iframe.contentDocument?.querySelector("video");
+  }
+  const position = readPosition && video && video.readyState >= 1 && Number.isFinite(video.currentTime)
+    ? Math.max(0, Math.min(604800, Math.floor(video.currentTime))) : null;
+  try {
+    await requestApi(`/activity/playbacks/${encodeURIComponent(playbackId)}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: film.title, season, episode, position })
+    });
+  } catch (error) {
+    if (error.code !== "playback_not_found" && currentPlaybackId === playbackId) {
+      console.warn("A lejátszási állapot megosztása nem sikerült:", error.message);
+    }
   }
 }
 
@@ -4451,8 +4747,24 @@ async function removeWatchProgress(film) {
   }
 }
 
+let warnedOutdatedVideoSourcePolicy = false;
 function isLocalVideoPlayer(value) {
-  return window.moviexVideoSourcePolicy.isLocalVideoPlayer(value, window.location.origin);
+  const policy = window.moviexVideoSourcePolicy;
+  if (typeof policy?.isLocalVideoPlayer === "function") {
+    return policy.isLocalVideoPlayer(value, window.location.origin);
+  }
+  if (!warnedOutdatedVideoSourcePolicy) {
+    console.warn("Elavult videóforrás-segédfájl: a helyi lejátszó kompatibilitási ellenőrzést használ.");
+    warnedOutdatedVideoSourcePolicy = true;
+  }
+  try {
+    const url = new URL(value, window.location.origin);
+    return url.origin === window.location.origin && url.pathname === "/player" &&
+      [...url.searchParams.keys()].length === 1 &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(url.searchParams.get("v") || "");
+  } catch {
+    return false;
+  }
 }
 
 async function playVideoSource(type, sourceUrl, resumeSeconds = 0, adblockMode = "auto", isTrailer = false) {
@@ -4686,6 +4998,7 @@ async function toggleWatchSeason() {
       if (watched) watchedEpisodes.add(key);
       else watchedEpisodes.delete(key);
     }
+    trackActivity("watch", `${watchFilm.title} · ${watchSeasonNumber}. évad: ${watched ? "megnézett" : "nézetlen"}`);
     renderWatchEpisodes();
     renderContinueWatching();
     showToast(watched
@@ -4718,6 +5031,7 @@ async function toggleWatchedEpisode(episodeNumber) {
     });
     if (watched) watchedEpisodes.add(key);
     else watchedEpisodes.delete(key);
+    trackActivity("watch", `${watchFilm.title} · ${watchSeasonNumber}. évad · ${episodeNumber}. epizód: ${watched ? "megnézett" : "nézetlen"}`);
     renderWatchEpisodes();
     renderContinueWatching();
   } catch (error) {
@@ -5160,6 +5474,7 @@ async function openDetails(key) {
     }
   }
   const sharedListDialog = document.querySelector("#shared-list-dialog");
+  trackActivity("page", `Adatlap: ${film.title}`);
   if (sharedListDialog?.open) sharedListDialog.close();
   void stopPlaybackLease();
   detailsFilm = film;
@@ -5368,6 +5683,7 @@ async function searchTitles(term, sequence) {
     render();
     return;
   }
+  trackActivity("search", term);
   loading = true;
   apiError = null;
   searchResults = [];
@@ -6136,6 +6452,42 @@ document.querySelector("#local-video-upload-form").addEventListener("submit", as
 });
 
 document.querySelector("#local-video-refresh").addEventListener("click", () => loadLocalVideoLibrary());
+document.querySelector("#local-video-scan").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const scan = await requestApi("/admin/local-videos/scan", { method: "POST" });
+    renderLocalVideoScan(scan);
+    localVideoStatus("A filmmappa beolvasása elkészült. A nemrég módosított fájlokat a következő ellenőrzés dolgozza fel.");
+    await loadLocalVideoLibrary();
+  } catch (error) {
+    localVideoStatus(`A filmmappa beolvasása nem sikerült: ${error.message}`);
+    console.error("Filmmappa beolvasása sikertelen:", error);
+  } finally {
+    button.disabled = false;
+  }
+});
+setInterval(async () => {
+  if (!adminDialog.open || currentUser?.role !== "admin" || document.hidden ||
+      document.querySelector('[data-admin-panel="videos"]').hidden) return;
+  try {
+    const scan = await requestApi("/admin/local-videos/scan");
+    renderLocalVideoScan(scan);
+    if (localVideoScanVersion !== null && scan.version !== localVideoScanVersion &&
+        !document.querySelector("#local-video-list").contains(document.activeElement)) {
+      await loadLocalVideoLibrary();
+    }
+  } catch (error) {
+    localVideoStatus(`A filmmappa állapota nem érhető el: ${error.message}`);
+    console.error("Filmmappa állapotának lekérése sikertelen:", error);
+  }
+}, 10000);
+document.querySelector("#local-video-search-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  localVideoQuery = document.querySelector("#local-video-search").value.trim();
+  localVideoSort = document.querySelector("#local-video-sort").value;
+  void loadLocalVideoLibrary();
+});
 document.querySelector("#local-video-more").addEventListener("click", () => loadLocalVideoLibrary(false));
 document.querySelector("#local-video-list").addEventListener("click", async (event) => {
   const button = event.target.closest("[data-copy-local-video], [data-attach-local-video], [data-delete-local-video]");
@@ -6274,6 +6626,20 @@ document.querySelector("#catalog-merge-source").addEventListener("change", () =>
   renderCatalogMergeSearchResults();
 });
 document.querySelector("#catalog-merge-auto").addEventListener("click", autoMergeCatalogDuplicates);
+document.querySelector("#catalog-merge-cancel").addEventListener("click", async () => {
+  const button = document.querySelector("#catalog-merge-cancel");
+  button.disabled = true;
+  try {
+    await requestApi("/admin/catalog/merge/auto/cancel", { method: "POST" });
+    await refreshCatalogMergeJob();
+  } catch (error) {
+    const status = document.querySelector("#catalog-merge-auto-status");
+    status.hidden = false;
+    status.textContent = `A megszakítás nem sikerült: ${error.message}`;
+    console.error("[Automatikus összevonás] Megszakítás sikertelen:", error);
+    button.disabled = false;
+  }
+});
 document.querySelector("#catalog-merge-search-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const status = document.querySelector("#catalog-merge-search-status");

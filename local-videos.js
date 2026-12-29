@@ -2,9 +2,13 @@
 
 const crypto = require("node:crypto");
 const { once } = require("node:events");
+const { constants } = require("node:fs");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const express = require("express");
+const createFolderVideos = require("./folder-videos");
+const registerMkvTranscode = require("./mkv-transcode");
+const { playbackError } = registerMkvTranscode;
 
 const MAX_VIDEO_BYTES = 10 * 1024 ** 3;
 const configuredLimit = process.env.LOCAL_VIDEO_MAX_BYTES
@@ -13,6 +17,7 @@ if (!Number.isSafeInteger(configuredLimit) || configuredLimit < 1 || configuredL
   throw new Error("LOCAL_VIDEO_MAX_BYTES must be between 1 and 10737418240.");
 }
 const directory = path.resolve(__dirname, process.env.LOCAL_VIDEO_DIRECTORY || "data/films");
+const importDirectory = path.resolve(__dirname, process.env.LOCAL_VIDEO_IMPORT_DIRECTORY || directory);
 const types = {
   ".mp4": "video/mp4",
   ".webm": "video/webm",
@@ -40,6 +45,9 @@ function publicVideo(row) {
     filename: row.filename,
     size: Number(row.size_bytes),
     createdAt: row.created_at,
+    origin: row.relative_path == null ? "upload" : "folder",
+    folderPath: row.relative_path || null,
+    availability: row.status || "available",
     playerPath: `/player?v=${row.id}`
   };
 }
@@ -49,6 +57,58 @@ module.exports = function createLocalVideosRouter({
 }) {
   const router = express.Router();
   const activeUploads = new Set();
+  const folderVideos = createFolderVideos({
+    db, directory, importDirectory, types, idPattern, validVideoHeader, logServerEvent, safeLogErrorMessage
+  });
+  router.startFolderScanner = folderVideos.start;
+
+  async function openMkvSource(id) {
+    const video = await db.get(`SELECT v.extension, v.size_bytes, f.relative_path, f.path_hash, f.mtime_ms, f.status
+      FROM uploaded_videos v LEFT JOIN folder_videos f ON f.video_id = v.id WHERE v.id = ?`, [id]);
+    if (!video || video.extension !== ".mkv") throw playbackError(404, "Az MKV-videó nem található.", "video_not_found");
+    if (video.relative_path != null && video.status !== "available") {
+      throw playbackError(404, "A mappában lévő videó jelenleg nem érhető el.", "video_unavailable");
+    }
+    let opened;
+    try {
+      if (video.relative_path != null) {
+        opened = await folderVideos.openVideo(video.relative_path, video.path_hash);
+      } else {
+        const file = videoPath(id, video.extension);
+        if ((await fs.lstat(file)).isSymbolicLink()) throw playbackError(404, "A videófájl nem található.", "video_not_found");
+        const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+        opened = { handle };
+        opened.stat = await handle.stat();
+      }
+      if (!opened.stat.isFile() || opened.stat.size !== Number(video.size_bytes) ||
+          (video.relative_path != null && Math.trunc(opened.stat.mtimeMs) !== Number(video.mtime_ms))) {
+        throw playbackError(409, "A videófájl megváltozott; várd meg az újabb beolvasást.", "video_changed");
+      }
+      return { ...opened, pathHash: video.path_hash };
+    } catch (error) {
+      if (opened) await opened.handle.close();
+      if (error.code === "ENOENT" || error.code === "FOLDER_VIDEO_ROOT_CHANGED") {
+        throw playbackError(404, "A videófájl nem található.", "video_not_found");
+      }
+      throw error;
+    }
+  }
+
+  registerMkvTranscode({ router, requireAuth, idPattern, openSource: openMkvSource, logServerEvent });
+
+  router.get("/api/admin/local-videos/scan", requireAdmin, (request, response) => {
+    response.json({ ...folderVideos.status(), directory: folderVideos.importDirectory });
+  });
+
+  router.post("/api/admin/local-videos/scan", requireAdmin, async (request, response, next) => {
+    try {
+      const result = await folderVideos.scan();
+      await recordAdminAudit(request.user, "video.scan", "folder", "Filmmappa beolvasása");
+      response.json({ ...result, directory: folderVideos.importDirectory });
+    } catch (error) {
+      next(error);
+    }
+  });
 
   router.get("/api/admin/local-videos", requireAdmin, async (request, response, next) => {
     try {
@@ -56,9 +116,28 @@ module.exports = function createLocalVideosRouter({
       if (!Number.isSafeInteger(offset) || offset < 0) {
         return response.status(400).json({ message: "Érvénytelen oldalszám." });
       }
+      const query = request.query.q;
+      const sort = request.query.sort || "newest";
+      const ordering = {
+        newest: "v.created_at DESC, v.id DESC",
+        oldest: "v.created_at ASC, v.id ASC",
+        name: "v.filename ASC, v.id DESC",
+        size: "v.size_bytes DESC, v.id DESC"
+      };
+      if ((query !== undefined && (typeof query !== "string" || query.length > 255)) ||
+          typeof sort !== "string" || !Object.hasOwn(ordering, sort)) {
+        return response.status(400).json({ message: "Érvénytelen keresés vagy rendezés." });
+      }
+      const term = (query || "").trim();
+      const filenameFilter = db.driver === "sqlite"
+        ? "moviex_filename_contains(v.filename, ?) = 1"
+        : "LOWER(v.filename) LIKE LOWER(?) ESCAPE '!'";
+      const searchParameter = db.driver === "sqlite" ? term : `%${term.replace(/[!%_]/g, "!$&")}%`;
       const rows = await db.all(
-        "SELECT id, filename, extension, size_bytes, created_at FROM uploaded_videos ORDER BY created_at DESC, id DESC LIMIT 101 OFFSET ?",
-        [offset]
+        `SELECT v.id, v.filename, v.extension, v.size_bytes, v.created_at, f.relative_path, f.status
+         FROM uploaded_videos v LEFT JOIN folder_videos f ON f.video_id = v.id
+         WHERE ${filenameFilter} ORDER BY ${ordering[sort]} LIMIT 101 OFFSET ?`,
+        [searchParameter, offset]
       );
       response.json({ videos: rows.slice(0, 100).map(publicVideo), hasMore: rows.length > 100, maxBytes: configuredLimit });
     } catch (error) {
@@ -94,9 +173,11 @@ module.exports = function createLocalVideosRouter({
     const id = crypto.randomUUID();
     const temporary = videoPath(id, ".upload");
     const destination = videoPath(id, extension);
+    const marker = videoPath(id, ".uploading");
     let handle;
     let temporaryCreated = false;
     let finalCreated = false;
+    let markerCreated = false;
     let saved = false;
     activeUploads.add(id);
     clearRequestBodyTimeout(request);
@@ -143,6 +224,8 @@ module.exports = function createLocalVideosRouter({
       }
       await handle.close();
       handle = null;
+      await fs.writeFile(marker, "", { flag: "wx", mode: 0o600 });
+      markerCreated = true;
       await fs.rename(temporary, destination);
       temporaryCreated = false;
       finalCreated = true;
@@ -166,9 +249,18 @@ module.exports = function createLocalVideosRouter({
       }
       if (!saved) {
         for (const file of [...(temporaryCreated ? [temporary] : []), ...(finalCreated ? [destination] : [])]) {
-          try { await fs.unlink(file); } catch (error) {
+          try {
+            await fs.unlink(file);
+            if (file === destination) finalCreated = false;
+          } catch (error) {
+            if (error.code === "ENOENT" && file === destination) finalCreated = false;
             if (error.code !== "ENOENT") logServerEvent("error", "local_video_cleanup_failed", { id, error: safeLogErrorMessage(error) });
           }
+        }
+      }
+      if (markerCreated && (saved || !finalCreated)) {
+        try { await fs.unlink(marker); } catch (error) {
+          if (error.code !== "ENOENT") logServerEvent("error", "local_video_cleanup_failed", { id, error: safeLogErrorMessage(error) });
         }
       }
       activeUploads.delete(id);
@@ -196,6 +288,8 @@ module.exports = function createLocalVideosRouter({
           "SELECT title FROM catalog_titles WHERE media_type = ? AND tmdb_id = ?", [mediaType, tmdbId]
         );
         if (!video || !title) return null;
+        const folder = await transaction.get("SELECT status FROM folder_videos WHERE video_id = ?", [id]);
+        if (folder && folder.status !== "available") return "unavailable";
         const url = `/player?v=${id}`;
         const hashInput = mediaType === "tv" ? `${url}\0${season}\0${episode}` : url;
         const hash = crypto.createHash("sha256").update(hashInput).digest("hex");
@@ -208,6 +302,7 @@ module.exports = function createLocalVideosRouter({
         return inserted.insertId;
       });
       if (result === null) return response.status(404).json({ message: "A videó vagy az adatlap nem található." });
+      if (result === "unavailable") return response.status(409).json({ message: "A mappában lévő videó jelenleg nem érhető el." });
       await recordAdminAudit(request.user, "video.attach", id, `${mediaType}:${tmdbId}`);
       response.status(201).json({ id: result });
     } catch (error) {
@@ -229,6 +324,8 @@ module.exports = function createLocalVideosRouter({
         const lock = db.driver === "mysql" ? " FOR UPDATE" : "";
         const video = await transaction.get(`SELECT extension FROM uploaded_videos WHERE id = ?${lock}`, [id]);
         if (!video) return "missing";
+        const folder = await transaction.get("SELECT video_id FROM folder_videos WHERE video_id = ?", [id]);
+        if (folder) return "folder";
         if (!types[video.extension]) throw new Error("Érvénytelen tárolt videóformátum.");
         const linked = await transaction.get("SELECT COUNT(*) AS count FROM media_links WHERE url = ?", [`/player?v=${id}`]);
         if (Number(linked.count)) return "linked";
@@ -246,6 +343,9 @@ module.exports = function createLocalVideosRouter({
         return fileMissing ? "file_missing" : "deleted";
       });
       if (result === "missing") return response.status(404).json({ message: "A videó nem található." });
+      if (result === "folder") {
+        return response.status(409).json({ message: "A mappából beolvasott eredeti fájlokat a MovieX nem törli. A fájlt a szerveren kezelheted." });
+      }
       if (result === "linked") {
         return response.status(409).json({ message: "Előbb távolítsd el a videót az összes hozzá kapcsolt adatlapról." });
       }
@@ -276,8 +376,12 @@ module.exports = function createLocalVideosRouter({
     const id = typeof request.query.v === "string" ? request.query.v : "";
     if (!idPattern.test(id)) return response.status(404).send("A videó nem található.");
     try {
-      const video = await db.get("SELECT id FROM uploaded_videos WHERE id = ?", [id]);
+      const video = await db.get("SELECT id, extension FROM uploaded_videos WHERE id = ?", [id]);
       if (!video) return response.status(404).send("A videó nem található.");
+      if (video.extension === ".mkv") {
+        response.set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; media-src 'self' blob:; style-src 'unsafe-inline'; frame-ancestors *; base-uri 'none'; form-action 'none'");
+        return response.type("html").send(`<!doctype html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MovieX lejátszó</title><style>html,body{height:100%;margin:0;background:#000;color:#fff;font-family:sans-serif}body{display:grid;place-items:center}video{width:100%;height:100%;max-height:100vh}#status{position:absolute;bottom:4em;left:1em;right:1em;padding:.5em;background:#222d}#status[hidden]{display:none}</style><script defer src="/vendor/hls.min.js"></script><script defer src="/js/local-video-player.js"></script></head><body><video id="video" controls playsinline preload="metadata"></video><p id="status" role="status">Az MKV lejátszásának előkészítése…</p></body></html>`);
+      }
       response.set("Content-Security-Policy", "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors *; base-uri 'none'; form-action 'none'");
       response.type("html").send(`<!doctype html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MovieX lejátszó</title><style>html,body{height:100%;margin:0;background:#000}body{display:grid;place-items:center}video{width:100%;height:100%;max-height:100vh}</style></head><body><video controls playsinline preload="metadata" src="/local-video/${id}">A böngésződ nem támogatja a videólejátszást.</video></body></html>`);
     } catch (error) {
@@ -292,10 +396,68 @@ module.exports = function createLocalVideosRouter({
     const { id } = request.params;
     if (!idPattern.test(id)) return response.status(404).send("A videó nem található.");
     try {
-      const video = await db.get("SELECT extension FROM uploaded_videos WHERE id = ?", [id]);
+      const video = await db.get(`SELECT v.extension, v.size_bytes, f.relative_path, f.path_hash, f.mtime_ms, f.status
+        FROM uploaded_videos v LEFT JOIN folder_videos f ON f.video_id = v.id WHERE v.id = ?`, [id]);
       if (!video || !types[video.extension]) return response.status(404).send("A videó nem található.");
       response.set("Content-Type", types[video.extension]);
       response.set("Content-Disposition", "inline");
+      if (video.relative_path != null) {
+        if (video.status !== "available") return response.status(404).send("A mappában lévő videó jelenleg nem érhető el.");
+        let opened;
+        try {
+          opened = await folderVideos.openVideo(video.relative_path, video.path_hash);
+          const { handle, stat } = opened;
+          if (stat.size !== Number(video.size_bytes) || Math.trunc(stat.mtimeMs) !== Number(video.mtime_ms)) {
+            await handle.close();
+            return response.status(409).send("A videófájl változik; várd meg az újabb beolvasást.");
+          }
+          const size = stat.size;
+          let start = 0;
+          let end = size - 1;
+          const range = request.headers["if-range"] ? null : request.headers.range;
+          if (range) {
+            const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+            if (!match || (!match[1] && !match[2])) {
+              await handle.close();
+              return response.status(416).set("Content-Range", `bytes */${size}`).end();
+            }
+            if (!match[1]) {
+              const suffix = Number(match[2]);
+              start = Math.max(0, size - suffix);
+            } else {
+              start = Number(match[1]);
+              if (match[2]) end = Math.min(Number(match[2]), end);
+            }
+            if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || start > end) {
+              await handle.close();
+              return response.status(416).set("Content-Range", `bytes */${size}`).end();
+            }
+            response.status(206).set("Content-Range", `bytes ${start}-${end}/${size}`);
+          }
+          response.set("Accept-Ranges", "bytes").set("Content-Length", String(end - start + 1));
+          if (request.method === "HEAD") {
+            await handle.close();
+            return response.end();
+          }
+          const stream = handle.createReadStream({ start, end });
+          response.once("close", () => stream.destroy());
+          stream.once("error", (error) => {
+            logServerEvent("error", "folder_video_read_failed", { id, error: safeLogErrorMessage(error) });
+            if (response.headersSent) response.destroy(error);
+            else response.status(500).send("A videófájl nem olvasható.");
+          });
+          return stream.pipe(response);
+        } catch (error) {
+          if (opened) await opened.handle.close().catch((closeError) => {
+            logServerEvent("warn", "local_video_close_failed", { id, error: safeLogErrorMessage(closeError) });
+          });
+          if (error.code === "ENOENT" || error.code === "FOLDER_VIDEO_ROOT_CHANGED") {
+            return response.status(404).send("A videófájl nem található.");
+          }
+          logServerEvent("error", "folder_video_read_failed", { id, error: safeLogErrorMessage(error) });
+          return response.status(500).send("A videófájl nem olvasható.");
+        }
+      }
       response.sendFile(videoPath(id, video.extension), (error) => {
         if (!error) return;
         if (response.headersSent) return next(error);
