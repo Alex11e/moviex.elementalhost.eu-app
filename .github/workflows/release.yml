@@ -102,7 +102,7 @@ jobs:
           npm test
 
   release-desktop:
-    name: Build ${{ matrix.platform }} installers
+    name: Build ${{ matrix.architecture }} ${{ matrix.platform }} installers
     needs: validate
     if: ${{ !inputs.android_only && !inputs.ios_only }}
     runs-on: ${{ matrix.platform }}
@@ -114,15 +114,19 @@ jobs:
       matrix:
         include:
           - platform: windows-latest
+            architecture: x64
             rust-target: ""
             args: "--bundles nsis,msi"
           - platform: ubuntu-24.04
+            architecture: x64
             rust-target: ""
             args: "--bundles appimage,deb,rpm"
-          - platform: macos-15
+          - platform: macos-15-intel
+            architecture: arm64
             rust-target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin --bundles dmg"
-          - platform: macos-15
+          - platform: macos-15-intel
+            architecture: x86_64
             rust-target: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin --bundles dmg"
     steps:

@@ -84,6 +84,8 @@ cargo test
 
 The workflow in `.github/workflows/release.yml` publishes platform installers for release tags. From a clean branch tracking `origin` that is not behind it, run `APP\release.bat v1.2.3` to validate, build, create a version-only commit if needed and a new tag, then push both atomically. Any existing local commits ahead of `origin` are included in that push. It never stages unrelated files or replaces existing tags. Review the displayed actions and confirm before the commit and push.
 
+Both macOS DMG architectures are cross-compiled on GitHub's `macos-15-intel` runner to avoid the capacity-constrained ARM runner pool.
+
 Android builds are opt-in via the `MOVIEX_ANDROID_RELEASE` repository variable and Android signing secrets. iOS builds are opt-in via `MOVIEX_IOS_RELEASE` and Apple signing/provisioning secrets. Store submission is not automated.
 
 ## Automatic updates

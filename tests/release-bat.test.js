@@ -70,3 +70,23 @@ test("Android-only release checks out the requested release tag", () => {
   assert.doesNotMatch(androidJob, /github\.sha/);
   assert.match(workflow, /name: Build and publish Android APK/);
 });
+
+test("macOS architectures cross-compile on the Intel runner", () => {
+  const workflow = fs.readFileSync(
+    path.join(__dirname, "..", ".github", "workflows", "release.yml"),
+    "utf8"
+  );
+  const desktopJob = workflow.slice(
+    workflow.indexOf("  release-desktop:"),
+    workflow.indexOf("  release-android:")
+  );
+  assert.match(
+    desktopJob,
+    /platform: macos-15-intel\s+architecture: arm64\s+rust-target: aarch64-apple-darwin/
+  );
+  assert.match(
+    desktopJob,
+    /platform: macos-15-intel\s+architecture: x86_64\s+rust-target: x86_64-apple-darwin/
+  );
+  assert.doesNotMatch(desktopJob, /platform: macos-15(?:\s|$)/);
+});
