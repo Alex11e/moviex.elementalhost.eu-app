@@ -20,7 +20,18 @@
     turnstileToken: "",
     turnstileWidget: null,
     turnstileRequired: false,
-    turnstileSiteKey: ""
+    turnstileSiteKey: "",
+    roomGeneration: 0,
+    roomActive: false,
+    roomId: null,
+    roomCode: null,
+    roomClientId: null,
+    roomDirection: null,
+    roomSocket: null,
+    roomStreamId: null,
+    roomLocalStream: null,
+    roomIceServers: [],
+    roomPeers: new Map()
   };
   const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
@@ -263,6 +274,415 @@
     byId("start-pairing").disabled = false;
   }
 
+  function openRoomDialog() {
+    if (!state.user) {
+      byId("login-error").textContent = "";
+      byId("account-dialog").showModal();
+      void renderTurnstile();
+      return;
+    }
+    byId("room-error").textContent = "";
+    byId("room-dialog").showModal();
+  }
+
+  function setRoomStatus(message) {
+    byId("room-status").textContent = message;
+  }
+
+  function showRoomFailure(message) {
+    byId("room-live").hidden = false;
+    byId("room-stop-button").hidden = true;
+    byId("room-create-button").hidden = false;
+    byId("room-join-form").hidden = false;
+    byId("room-error").textContent = message;
+  }
+
+  function sendRoomSignal(message) {
+    const socket = state.roomSocket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      throw new Error("A signaling kapcsolat megszakadt.");
+    }
+    socket.send(JSON.stringify({
+      roomId: state.roomId,
+      requestId: crypto.randomUUID(),
+      ...message
+    }));
+  }
+
+  function createRoomPeer(peerId) {
+    if (state.roomPeers.has(peerId)) return state.roomPeers.get(peerId);
+    if (typeof RTCPeerConnection !== "function") {
+      throw new Error("Ezen az eszközön nem érhető el a WebRTC.");
+    }
+    const peer = {
+      connection: new RTCPeerConnection({ iceServers: state.roomIceServers }),
+      pendingCandidates: []
+    };
+    state.roomPeers.set(peerId, peer);
+    if (state.roomDirection === "publish" && state.roomLocalStream) {
+      for (const track of state.roomLocalStream.getTracks()) {
+        peer.connection.addTrack(track, state.roomLocalStream);
+      }
+    }
+    peer.connection.onicecandidate = (event) => {
+      if (!event.candidate || !state.roomActive) return;
+      try {
+        sendRoomSignal({
+          type: "ice-candidate",
+          from: state.roomClientId,
+          to: peerId,
+          candidate: {
+            candidate: event.candidate.candidate,
+            sdpMid: event.candidate.sdpMid,
+            sdpMLineIndex: event.candidate.sdpMLineIndex
+          }
+        });
+      } catch (error) {
+        byId("room-error").textContent = error.message || "Az ICE-jelölt nem küldhető el.";
+      }
+    };
+    peer.connection.ontrack = (event) => {
+      const video = byId("room-remote-video");
+      video.srcObject = event.streams[0] || new MediaStream([event.track]);
+      video.hidden = false;
+      void video.play().catch(() => setRoomStatus("A videó lejátszásához nyomd meg a lejátszás gombot."));
+      setRoomStatus("A megosztott képernyő csatlakozott.");
+    };
+    peer.connection.onconnectionstatechange = () => {
+      const status = peer.connection.connectionState;
+      if (status === "connected") setRoomStatus("A képernyőmegosztás aktív.");
+      if (status === "failed" || status === "disconnected") {
+        setRoomStatus("A képernyőmegosztás kapcsolata megszakadt.");
+      }
+    };
+    return peer;
+  }
+
+  async function flushRoomCandidates(peer) {
+    if (!peer.connection.remoteDescription) return;
+    for (const candidate of peer.pendingCandidates.splice(0)) {
+      await peer.connection.addIceCandidate(candidate);
+    }
+  }
+
+  async function makeRoomOffer(peerId) {
+    const peer = createRoomPeer(peerId);
+    if (peer.connection.signalingState !== "stable") return;
+    const offer = await peer.connection.createOffer();
+    await peer.connection.setLocalDescription(offer);
+    sendRoomSignal({
+      type: "offer",
+      from: state.roomClientId,
+      to: peerId,
+      sdp: peer.connection.localDescription.sdp
+    });
+  }
+
+  async function handleRoomMessage(message, generation) {
+    if (!state.roomActive || generation !== state.roomGeneration) return;
+    if (message.type === "error") {
+      throw new Error(message.message || "A signaling szolgáltatás hibát jelzett.");
+    }
+    if (message.type === "joined") {
+      setRoomStatus("Csatlakozva. Várakozás a megosztásra…");
+      if (state.roomDirection === "publish") {
+        for (const peerId of message.peers || []) await makeRoomOffer(peerId);
+      }
+      return;
+    }
+    if (message.type === "peer-joined") {
+      if (state.roomDirection === "publish") await makeRoomOffer(message.clientId);
+      return;
+    }
+    if (message.type === "peer-left") {
+      const peer = state.roomPeers.get(message.clientId);
+      peer?.connection.close();
+      state.roomPeers.delete(message.clientId);
+      if (!state.roomPeers.size) {
+        byId("room-remote-video").srcObject = null;
+        byId("room-remote-video").hidden = true;
+        setRoomStatus("A másik eszköz levált. Várakozás újracsatlakozásra…");
+      }
+      return;
+    }
+    if (message.type === "offer" && message.to === state.roomClientId) {
+      const peer = createRoomPeer(message.from);
+      await peer.connection.setRemoteDescription({ type: "offer", sdp: message.sdp });
+      await flushRoomCandidates(peer);
+      const answer = await peer.connection.createAnswer();
+      await peer.connection.setLocalDescription(answer);
+      sendRoomSignal({
+        type: "answer",
+        from: state.roomClientId,
+        to: message.from,
+        sdp: peer.connection.localDescription.sdp
+      });
+      setRoomStatus("A megosztás fogadása folyamatban…");
+      return;
+    }
+    if (message.type === "answer" && message.to === state.roomClientId) {
+      const peer = state.roomPeers.get(message.from);
+      if (!peer) return;
+      await peer.connection.setRemoteDescription({ type: "answer", sdp: message.sdp });
+      await flushRoomCandidates(peer);
+      return;
+    }
+    if (message.type === "ice-candidate" && message.to === state.roomClientId) {
+      const peer = createRoomPeer(message.from);
+      const candidate = message.candidate;
+      if (!candidate || typeof candidate.candidate !== "string") return;
+      const init = {
+        candidate: candidate.candidate,
+        sdpMid: candidate.sdpMid,
+        sdpMLineIndex: candidate.sdpMLineIndex
+      };
+      if (peer.connection.remoteDescription) await peer.connection.addIceCandidate(init);
+      else peer.pendingCandidates.push(init);
+    }
+  }
+
+  function connectRoom(room, stream, direction, localStream, clientId) {
+    const endpoint = new URL(stream.signalingUrl);
+    if (!["wss:", "ws:"].includes(endpoint.protocol) ||
+        typeof stream.signalingToken !== "string" ||
+        !Number.isFinite(Number(stream.tokenExpiresAt)) ||
+        Number(stream.tokenExpiresAt) <= Date.now()) {
+      throw new Error("A szerver érvénytelen vagy lejárt signaling adatokat küldött.");
+    }
+    const generation = ++state.roomGeneration;
+    state.roomActive = true;
+    state.roomId = room.roomId;
+    state.roomCode = room.joinCode || null;
+    state.roomClientId = clientId;
+    state.roomDirection = direction;
+    state.roomStreamId = stream.streamId;
+    state.roomLocalStream = localStream;
+    state.roomIceServers = Array.isArray(stream.iceServers) ? stream.iceServers : [];
+    state.roomPeers = new Map();
+    byId("room-create-button").hidden = true;
+    byId("room-join-form").hidden = true;
+    byId("room-live").hidden = false;
+    byId("room-stop-button").hidden = false;
+    byId("room-code-panel").hidden = !state.roomCode;
+    byId("room-code").textContent = state.roomCode || "";
+    byId("room-error").textContent = "";
+    if (localStream) {
+      const localVideo = byId("room-local-video");
+      localVideo.srcObject = localStream;
+      localVideo.hidden = false;
+    }
+    setRoomStatus(direction === "publish"
+      ? "A megosztás csatlakozik. A kódot add meg a fogadó eszközön."
+      : "Csatlakozás a megosztóhoz…");
+
+    return new Promise((resolve, reject) => {
+      const socket = new WebSocket(endpoint.toString());
+      state.roomSocket = socket;
+      let joined = false;
+      const timeout = setTimeout(() => {
+        if (!joined) reject(new Error("A signaling szerver nem válaszolt időben."));
+      }, 12_000);
+      socket.addEventListener("open", () => {
+        if (generation !== state.roomGeneration) return socket.close();
+        socket.send(JSON.stringify({
+          type: "join",
+          roomId: room.roomId,
+          requestId: crypto.randomUUID(),
+          clientId,
+          streamId: stream.streamId,
+          signalingToken: stream.signalingToken
+        }));
+        stream.signalingToken = "";
+      }, { once: true });
+      socket.addEventListener("message", (event) => {
+        let message;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          reject(new Error("A signaling szerver hibás üzenetet küldött."));
+          return;
+        }
+        if (!joined && message.type === "joined") {
+          joined = true;
+          clearTimeout(timeout);
+          resolve();
+        } else if (!joined && message.type === "error") {
+          clearTimeout(timeout);
+          reject(new Error(message.message || "A szobához nem sikerült csatlakozni."));
+          return;
+        }
+        void handleRoomMessage(message, generation).catch((error) => {
+          const message = error.message || "A WebRTC-kapcsolat hibát jelzett.";
+          void stopRoom().then(() => showRoomFailure(message));
+        });
+      });
+      socket.addEventListener("error", () => {
+        clearTimeout(timeout);
+        if (!joined) reject(new Error("A signaling WebSocket nem érhető el."));
+        else if (generation === state.roomGeneration) void stopRoom();
+      });
+      socket.addEventListener("close", () => {
+        clearTimeout(timeout);
+        if (!joined) reject(new Error("A signaling kapcsolat a csatlakozás előtt megszakadt."));
+        else if (generation === state.roomGeneration && state.roomActive) {
+          void stopRoom();
+          toast("A signaling kapcsolat megszakadt.");
+        }
+      });
+    });
+  }
+
+  async function beginScreenShare() {
+    if (!state.user) return openRoomDialog();
+    const button = byId("room-create-button");
+    button.disabled = true;
+    byId("room-error").textContent = "";
+    let capture = null;
+    let stream = null;
+    try {
+      if (!navigator.mediaDevices?.getDisplayMedia) {
+        throw new Error("A képernyőrögzítés ezen az eszközön vagy WebView-verzión nem támogatott.");
+      }
+      capture = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30 } },
+        audio: true
+      });
+      if (!capture.getVideoTracks().length) throw new Error("A képernyőrögzítés nem adott videósávot.");
+      if (!byId("room-dialog").open) {
+        capture.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const room = await invoke("api_create_room", { mode: "screen-share" });
+      if (!byId("room-dialog").open) {
+        capture.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const clientId = crypto.randomUUID();
+      stream = await invoke("api_create_stream", {
+        roomId: room.roomId,
+        direction: "publish",
+        kind: "screen",
+        clientId
+      });
+      if (!byId("room-dialog").open) {
+        capture.getTracks().forEach((track) => track.stop());
+        await invoke("api_close_stream", { streamId: stream.streamId });
+        return;
+      }
+      await connectRoom(room, stream, "publish", capture, clientId);
+      const videoTrack = capture.getVideoTracks()[0];
+      const generation = state.roomGeneration;
+      videoTrack.addEventListener("ended", () => {
+        if (generation === state.roomGeneration) void stopRoom();
+      }, { once: true });
+    } catch (error) {
+      if (state.roomActive) await stopRoom();
+      else {
+        capture?.getTracks().forEach((track) => track.stop());
+        if (stream?.streamId) {
+          await invoke("api_close_stream", { streamId: stream.streamId }).catch((closeError) => {
+            toast(closeError.message || "A streamet nem sikerült lezárni.");
+          });
+        }
+      }
+      showRoomFailure(error.message || "A képernyőmegosztás nem indítható el.");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function joinScreenShare(event) {
+    event.preventDefault();
+    if (!state.user) return openRoomDialog();
+    const form = event.currentTarget;
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    byId("room-error").textContent = "";
+    let stream = null;
+    try {
+      const joinCode = String(new FormData(form).get("joinCode") || "").trim().toUpperCase();
+      const room = await invoke("api_join_room", { joinCode });
+      if (!byId("room-dialog").open) return;
+      if (room.mode !== "screen-share") {
+        throw new Error("Ez a szobakód nem képernyőmegosztási szobához tartozik.");
+      }
+      const clientId = crypto.randomUUID();
+      stream = await invoke("api_create_stream", {
+        roomId: room.roomId,
+        direction: "subscribe",
+        kind: "screen",
+        clientId
+      });
+      if (!byId("room-dialog").open) {
+        await invoke("api_close_stream", { streamId: stream.streamId });
+        return;
+      }
+      await connectRoom(room, stream, "subscribe", null, clientId);
+      form.reset();
+    } catch (error) {
+      if (state.roomActive) await stopRoom();
+      else if (stream?.streamId) {
+        await invoke("api_close_stream", { streamId: stream.streamId }).catch((closeError) => {
+          toast(closeError.message || "A streamet nem sikerült lezárni.");
+        });
+      }
+      showRoomFailure(error.message || "Nem sikerült csatlakozni a megosztáshoz.");
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
+  async function stopRoom() {
+    if (!state.roomActive && !state.roomStreamId && !state.roomLocalStream) return;
+    state.roomGeneration++;
+    const socket = state.roomSocket;
+    const streamId = state.roomStreamId;
+    const localStream = state.roomLocalStream;
+    state.roomActive = false;
+    state.roomSocket = null;
+    state.roomStreamId = null;
+    state.roomLocalStream = null;
+    if (socket?.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(JSON.stringify({
+          type: "leave",
+          roomId: state.roomId,
+          requestId: crypto.randomUUID(),
+          clientId: state.roomClientId
+        }));
+      } catch (error) {
+        toast(error.message || "A signaling munkamenet nem zárható le tisztán.");
+      }
+    }
+    if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
+    for (const peer of state.roomPeers.values()) peer.connection.close();
+    state.roomPeers.clear();
+    localStream?.getTracks().forEach((track) => track.stop());
+    byId("room-local-video").srcObject = null;
+    byId("room-local-video").hidden = true;
+    byId("room-remote-video").srcObject = null;
+    byId("room-remote-video").hidden = true;
+    byId("room-code-panel").hidden = true;
+    byId("room-live").hidden = true;
+    byId("room-create-button").hidden = false;
+    byId("room-join-form").hidden = false;
+    state.roomId = null;
+    state.roomCode = null;
+    state.roomClientId = null;
+    state.roomDirection = null;
+    state.roomIceServers = [];
+    if (streamId) {
+      try {
+        await invoke("api_close_stream", { streamId });
+      } catch (error) {
+        if (!String(error.message || error).includes("HTTP 404:")) {
+          toast(error.message || "A stream leállt, de a szerver nem tudta lezárni.");
+        }
+      }
+      setRoomStatus("A megosztás leállt.");
+    }
+  }
+
   async function beginTvPairing() {
     stopTvPairing();
     const generation = state.pairingGeneration;
@@ -406,6 +826,7 @@
   document.querySelectorAll('[data-action="pair-tv"]').forEach((button) => {
     button.addEventListener("click", () => byId("pairing-dialog").showModal());
   });
+  document.querySelector('[data-action="open-room"]').addEventListener("click", openRoomDialog);
   document.querySelector('[data-action="settings"]').addEventListener("click", async () => {
     try {
       byId("settings-form").elements.baseUrl.value = await invoke("api_get_base_url");
@@ -424,6 +845,7 @@
     }
     if (confirm("Kijelentkezel a MovieX-fiókból?")) {
       try {
+        await stopRoom();
         await invoke("api_logout");
         setUser(null);
         toast("Sikeresen kijelentkeztél.");
@@ -545,6 +967,12 @@
     openDeviceProfileDialog(false);
   });
   byId("start-pairing").addEventListener("click", () => void beginTvPairing());
+  byId("room-create-button").addEventListener("click", () => void beginScreenShare());
+  byId("room-join-form").addEventListener("submit", (event) => void joinScreenShare(event));
+  byId("room-stop-button").addEventListener("click", () => void stopRoom());
+  byId("room-join-form").elements.joinCode.addEventListener("input", (event) => {
+    event.currentTarget.value = event.currentTarget.value.toUpperCase().replace(/[^A-HJ-NP-Z2-9]/g, "");
+  });
   byId("pairing-login").addEventListener("click", () => {
     byId("pairing-dialog").close();
     byId("login-error").textContent = "";
@@ -567,6 +995,7 @@
   document.querySelectorAll("dialog").forEach((dialog) => {
     dialog.addEventListener("close", () => {
       if (dialog.id === "pairing-dialog") stopTvPairing();
+      if (dialog.id === "room-dialog") void stopRoom();
     });
     dialog.addEventListener("cancel", (event) => {
       if (dialog.id === "device-profile-dialog" && state.profileRequired) event.preventDefault();

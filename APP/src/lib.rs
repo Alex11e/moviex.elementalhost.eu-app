@@ -222,7 +222,11 @@ pub fn run() {
             native_api::api_get_catalog,
             native_api::api_claim_tv,
             native_api::api_create_pairing,
-            native_api::api_get_pairing_status
+            native_api::api_get_pairing_status,
+            native_api::api_create_room,
+            native_api::api_join_room,
+            native_api::api_create_stream,
+            native_api::api_close_stream
         ])
         .setup(|app| {
             let config_directory = app.path().app_config_dir()?;

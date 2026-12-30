@@ -418,7 +418,7 @@ paths:
             format: uuid
       responses:
         "204":
-          description: Stream closed
+          description: Stream closed or already disconnected
         "404":
           $ref: "#/components/responses/ApiError"
 components:

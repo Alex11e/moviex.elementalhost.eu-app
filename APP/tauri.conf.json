@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data: https://image.tmdb.org; font-src 'self' data:; media-src 'self' blob: https:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; navigate-to 'self'"
+      "csp": "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data: https://image.tmdb.org; font-src 'self' data:; media-src 'self' blob: https:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost https://challenges.cloudflare.com ws: wss:; frame-src https://challenges.cloudflare.com; navigate-to 'self'"
     }
   },
   "bundle": {

@@ -37,6 +37,7 @@
           <button class="nav-link" type="button" data-view="series"><span>▤</span> Sorozatok</button>
         </nav>
         <div class="sidebar-bottom">
+          <button class="nav-link" type="button" data-action="open-room"><span>↗</span> Képernyőmegosztás</button>
           <button class="nav-link" type="button" data-action="pair-tv"><span>▣</span> TV-kapcsolat</button>
           <button class="nav-link" type="button" data-action="settings"><span>⚙</span> Beállítások</button>
           <div class="connection"><span id="connection-indicator" class="connection-dot"></span><span id="connection-label">Kapcsolódás…</span></div>
@@ -91,6 +92,34 @@
           <button class="button full-width" type="submit">TV párosítása</button>
         </form>
         <button id="pairing-login" class="text-button full-width" type="button">Bejelentkezés e-mail-címmel</button>
+      </section>
+    </dialog>
+
+    <dialog id="room-dialog" class="dialog">
+      <section class="dialog-card room-dialog-card">
+        <button class="dialog-close" type="button" data-close-dialog aria-label="Bezárás">×</button>
+        <p class="eyebrow">KÖZÖS KÉPERNYŐ</p>
+        <h2>Képernyő megosztása</h2>
+        <p class="muted">Indíts megosztást ezen az eszközön, vagy csatlakozz a megosztó által mutatott kóddal.</p>
+        <button id="room-create-button" class="button primary full-width" type="button">Saját képernyő megosztása</button>
+        <form id="room-join-form">
+          <label>Csatlakozási kód
+            <input name="joinCode" type="text" inputmode="text" autocomplete="one-time-code"
+              maxlength="8" minlength="8" pattern="[A-HJ-NP-Z2-9]{8}" required>
+          </label>
+          <button class="button full-width" type="submit">Csatlakozás megosztáshoz</button>
+        </form>
+        <section id="room-live" class="room-live" hidden>
+          <p id="room-status" class="muted" role="status" aria-live="polite"></p>
+          <div id="room-code-panel" class="pairing-code-area" hidden>
+            <p class="pairing-code-label">Ezt a kódot írd be a fogadó eszközön</p>
+            <output id="room-code" class="pairing-code"></output>
+          </div>
+          <video id="room-remote-video" class="room-video" autoplay playsinline controls hidden></video>
+          <video id="room-local-video" class="room-video room-local-video" autoplay playsinline muted hidden></video>
+          <p id="room-error" class="form-error" role="alert"></p>
+          <button id="room-stop-button" class="button full-width" type="button">Megosztás leállítása</button>
+        </section>
       </section>
     </dialog>
 

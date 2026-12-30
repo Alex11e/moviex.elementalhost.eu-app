@@ -3,7 +3,11 @@ use keyring::{Entry, Error as KeyringError};
 use reqwest::{header, Client, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tauri::State;
 use url::Url;
 
@@ -300,6 +304,73 @@ fn is_transient_status(status: StatusCode) -> bool {
         || status.is_server_error()
 }
 
+fn is_uuid_v4(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && [8, 13, 18, 23].iter().all(|index| bytes[*index] == b'-')
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
+        && bytes[14] == b'4'
+        && matches!(bytes[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
+}
+
+fn validate_stream_response(state: &ApiState, payload: &Value) -> Result<(), String> {
+    let stream_id = payload
+        .get("streamId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "A signaling szerver nem adott stream-azonosítót.".to_owned())?;
+    let token = payload
+        .get("signalingToken")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "A signaling szerver nem adott belépési tokent.".to_owned())?;
+    let expires_at = payload
+        .get("tokenExpiresAt")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "A signaling szerver nem adott lejárati időt.".to_owned())?;
+    if !is_uuid_v4(stream_id)
+        || token.len() != 43
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return Err("A signaling szerver érvénytelen belépési adatokat küldött.".to_owned());
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("A rendszeridő nem olvasható: {error}"))?
+        .as_millis() as u64;
+    if expires_at <= now || expires_at > now.saturating_add(60_000) {
+        return Err("A signaling belépési token lejárt vagy túl sokáig érvényes.".to_owned());
+    }
+
+    let api_url = Url::parse(&state.base_url()?)
+        .map_err(|error| format!("Az API-alapcím nem érvényes: {error}"))?;
+    let signaling_url = payload
+        .get("signalingUrl")
+        .and_then(Value::as_str)
+        .and_then(|value| Url::parse(value).ok())
+        .ok_or_else(|| "A signaling szerver címe érvénytelen.".to_owned())?;
+    let expected_scheme = if api_url.scheme() == "https" {
+        "wss"
+    } else {
+        "ws"
+    };
+    if signaling_url.scheme() != expected_scheme
+        || signaling_url.host_str() != api_url.host_str()
+        || signaling_url.port_or_known_default() != api_url.port_or_known_default()
+        || signaling_url.path() != "/ws/signaling"
+        || !signaling_url.username().is_empty()
+        || signaling_url.password().is_some()
+        || signaling_url.query().is_some()
+        || signaling_url.fragment().is_some()
+    {
+        return Err("A signaling cím nem egyezik a beállított MovieX API-val.".to_owned());
+    }
+    Ok(())
+}
+
 async fn authenticated_request(
     state: &ApiState,
     method: Method,
@@ -575,10 +646,116 @@ pub(crate) async fn api_get_pairing_status(
     }
 }
 
+#[tauri::command]
+pub(crate) async fn api_create_room(
+    state: State<'_, ApiState>,
+    mode: String,
+    media_type: Option<String>,
+    tmdb_id: Option<u64>,
+) -> Result<Value, String> {
+    if !matches!(mode.as_str(), "watch-party" | "screen-share") {
+        return Err("Érvénytelen szobatípus.".to_owned());
+    }
+    let media = match (media_type, tmdb_id) {
+        (Some(media_type), Some(tmdb_id))
+            if matches!(media_type.as_str(), "movie" | "tv") && tmdb_id > 0 =>
+        {
+            json!({ "mediaType": media_type, "tmdbId": tmdb_id })
+        }
+        (None, None) if mode == "screen-share" => Value::Null,
+        _ => {
+            return Err(
+                "A watch partyhoz érvényes film- vagy sorozatazonosító szükséges.".to_owned(),
+            )
+        }
+    };
+    authenticated_request(
+        &state,
+        Method::POST,
+        "/api/rooms",
+        Some(json!({ "mode": mode, "media": media })),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn api_join_room(
+    state: State<'_, ApiState>,
+    join_code: String,
+) -> Result<Value, String> {
+    let join_code = join_code.trim().to_ascii_uppercase();
+    if join_code.len() != 8
+        || !join_code
+            .bytes()
+            .all(|byte| b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ".contains(&byte))
+    {
+        return Err("Írd be a szobán látható 8 karakteres kódot.".to_owned());
+    }
+    authenticated_request(
+        &state,
+        Method::POST,
+        "/api/rooms/join",
+        Some(json!({ "joinCode": join_code })),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn api_create_stream(
+    state: State<'_, ApiState>,
+    room_id: String,
+    direction: String,
+    kind: String,
+    client_id: String,
+) -> Result<Value, String> {
+    if !is_uuid_v4(&room_id)
+        || !is_uuid_v4(&client_id)
+        || !matches!(direction.as_str(), "publish" | "subscribe")
+        || !matches!(kind.as_str(), "screen" | "video")
+    {
+        return Err("Érvénytelen stream-beállítás.".to_owned());
+    }
+    let payload = authenticated_request(
+        &state,
+        Method::POST,
+        &format!("/api/rooms/{room_id}/streams"),
+        Some(json!({ "direction": direction, "kind": kind, "clientId": client_id })),
+    )
+    .await?;
+    validate_stream_response(&state, &payload)?;
+    Ok(payload)
+}
+
+#[tauri::command]
+pub(crate) async fn api_close_stream(
+    state: State<'_, ApiState>,
+    stream_id: String,
+) -> Result<(), String> {
+    if !is_uuid_v4(&stream_id) {
+        return Err("Érvénytelen stream-azonosító.".to_owned());
+    }
+    authenticated_request(
+        &state,
+        Method::DELETE,
+        &format!("/api/streams/{stream_id}"),
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{normalize_api_base_url, session_cookie, DeviceProfile, SESSION_COOKIE};
+    use super::{
+        is_uuid_v4, normalize_api_base_url, session_cookie, validate_stream_response, ApiState,
+        AppConfig, DeviceProfile, SESSION_COOKIE,
+    };
     use reqwest::header::{HeaderMap, HeaderValue, SET_COOKIE};
+    use std::{
+        path::PathBuf,
+        sync::Mutex,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     #[test]
     fn api_base_url_requires_https_except_for_loopback() {
@@ -622,5 +799,41 @@ mod tests {
         assert!(serialized.contains("\"deviceProfile\":\"streaming_device\""));
         let parsed: super::AppConfig = serde_json::from_str(&serialized).unwrap();
         assert_eq!(parsed.device_profile, Some(DeviceProfile::StreamingDevice));
+    }
+
+    #[test]
+    fn room_ids_must_be_uuid_v4_values() {
+        assert!(is_uuid_v4("f47ac10b-58cc-4372-a567-0e02b2c3d479"));
+        assert!(!is_uuid_v4("f47ac10b-58cc-1372-a567-0e02b2c3d479"));
+        assert!(!is_uuid_v4("not-a-uuid"));
+    }
+
+    #[test]
+    fn stream_signaling_must_be_short_lived_and_same_origin() {
+        let state = ApiState {
+            client: reqwest::Client::new(),
+            base_url: Mutex::new("https://moviex.example.test".to_owned()),
+            config: Mutex::new(AppConfig::default()),
+            config_path: PathBuf::new(),
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let response = serde_json::json!({
+            "streamId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            "signalingToken": "A".repeat(43),
+            "tokenExpiresAt": now + 30_000,
+            "signalingUrl": "wss://moviex.example.test/ws/signaling"
+        });
+        assert!(validate_stream_response(&state, &response).is_ok());
+
+        let wrong_host = serde_json::json!({
+            "streamId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            "signalingToken": "A".repeat(43),
+            "tokenExpiresAt": now + 30_000,
+            "signalingUrl": "wss://attacker.example.test/ws/signaling"
+        });
+        assert!(validate_stream_response(&state, &wrong_host).is_err());
     }
 }

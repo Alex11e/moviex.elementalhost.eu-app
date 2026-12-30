@@ -242,7 +242,8 @@ module.exports = function createRoomSignaling({ requireAuth, iceServers = [], pu
   router.delete("/api/streams/:streamId", requireAuth, (request, response) => {
     cleanExpired();
     const stream = streams.get(request.params.streamId);
-    if (!stream || stream.userId !== Number(request.user.id)) {
+    if (!stream) return response.status(204).end();
+    if (stream.userId !== Number(request.user.id)) {
       return response.status(404).json({ code: "stream_not_found", message: "A stream nem található." });
     }
     streams.delete(stream.id);
@@ -288,6 +289,7 @@ module.exports = function createRoomSignaling({ requireAuth, iceServers = [], pu
     const clients = clientsByRoom.get(state.roomId);
     if (!clients || clients.get(state.clientId)?.socket !== socket) return;
     clients.delete(state.clientId);
+    streams.delete(state.streamId);
     if (!clients.size) clientsByRoom.delete(state.roomId);
     const peerLeft = {
       type: "peer-left",

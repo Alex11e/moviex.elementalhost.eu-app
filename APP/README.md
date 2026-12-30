@@ -10,7 +10,7 @@ MovieX Connect is a locally bundled Tauri v2 application. Its frontend is the ap
 - Authenticated requests refresh the session through `POST /api/auth/refresh`. On Windows the session is stored in the OS credential vault. **Android currently holds the session only in native process memory**; restarting the app requires signing in or pairing again. Persistent Android Keystore integration remains to be done.
 - API failures remain in the app and offer retry instead of showing a browser error page.
 
-The server now implements room creation/joining, stream registration, and room-scoped WebSocket signaling. Room state is currently in memory on one server instance; restarting that process invalidates active rooms, and multi-instance deployment needs shared signaling state. Signaling credentials are single-use and short-lived; account session tokens are not sent over the WebSocket. The Tauri app does not yet expose these room APIs, and native Windows Graphics Capture/DXGI, a Rust WebRTC peer, receive/playback, and a native media player remain unimplemented. Existing website screen sharing is not native app screen sharing. The API contracts describe the implemented server endpoints and signaling messages:
+The server and Tauri UI implement screen-share room creation/joining, stream registration, and room-scoped WebSocket signaling. Room state is currently in memory on one server instance; restarting that process invalidates active rooms, and multi-instance deployment needs shared signaling state. Signaling credentials are single-use and short-lived; account session tokens are not sent over the WebSocket. Screen capture and WebRTC currently use the local WebView media APIs, not Rust-native Windows Graphics Capture/DXGI or Android MediaProjection; native capture, Android screen sending, simultaneous two-way publishing, watch-party playback synchronization, and a native media player remain unimplemented. Existing website screen sharing is not used by the Tauri app. The API contracts describe the implemented server endpoints and signaling messages:
 
 - [REST contract](./api/openapi.yaml)
 - [WebSocket signaling contract](./api/signaling-asyncapi.yaml)
@@ -18,7 +18,7 @@ The server now implements room creation/joining, stream registration, and room-s
 ## Structure and dependencies
 
 - `src/lib.rs`: Tauri v2 startup and native command registration.
-- `src/native_api.rs`: HTTPS REST client, retry policy, API URL settings, and OS credential-vault session storage.
+- `src/native_api.rs`: HTTPS REST client, retry policy, API URL settings, OS credential-vault session storage, and authenticated room/stream commands.
 - `../room-signaling.js`: room/stream REST routes and the WebSocket signaling service.
 - `ui/index.html`, `ui/app.css`, `ui/app.js`: bundled native-app interface; no remote MovieX page is loaded.
 - `api/openapi.yaml`, `api/signaling-asyncapi.yaml`: REST and WebSocket contracts for the server's room/stream signaling MVP.

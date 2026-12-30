@@ -117,6 +117,12 @@ html[data-mobile-platform="true"] .window-button { display: none; }
 .pairing-code-area { padding-top: 10px; text-align: center; }
 .pairing-code-label { color: var(--muted); font-size: 11px; }
 .pairing-code { display: block; margin: 12px 0; color: var(--lime); font-size: clamp(28px, 8vw, 44px); font-weight: 850; letter-spacing: .18em; }
+.room-live { margin-top: 18px; }
+.room-live .muted { margin: 0 0 10px; }
+.room-video { display: block; width: 100%; max-height: min(42vh, 430px); margin: 12px 0; background: #08090c; border: 1px solid var(--line); border-radius: 8px; object-fit: contain; }
+.room-local-video { max-height: 150px; }
+.room-dialog-card .form-error { overflow-wrap: anywhere; }
+.button:disabled { opacity: .55; cursor: wait; transform: none; }
 .pairing-divider { display: flex; align-items: center; gap: 12px; margin: 19px 0 6px; color: #858792; font-size: 9px; font-weight: 750; letter-spacing: .13em; }
 .pairing-divider::before, .pairing-divider::after { flex: 1; height: 1px; content: ""; background: var(--line); }
 .text-button { min-height: 38px; margin-top: 8px; color: var(--lime); background: transparent; border: 0; cursor: pointer; }
