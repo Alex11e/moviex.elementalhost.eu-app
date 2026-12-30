@@ -120,10 +120,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
-powershell.exe -NoProfile -Command "$counts = git rev-list --left-right --count 'HEAD...@{upstream}'; if ($LASTEXITCODE -ne 0 -or $counts -notmatch '^0\s+0$') { exit 1 }"
+powershell.exe -NoProfile -Command "$counts = git rev-list --left-right --count 'HEAD...@{upstream}'; if ($LASTEXITCODE -ne 0 -or $counts -notmatch '^\d+\s+0$') { exit 1 }"
 if errorlevel 1 (
     popd
-    echo The current branch is not exactly synchronized with origin. Pull or push changes before releasing.
+    echo The current branch is behind or diverged from origin. Pull or rebase before releasing.
     exit /b 1
 )
 
@@ -138,6 +138,7 @@ echo.
 echo This will update only the MovieX Connect version files, run Rust and Node tests,
 echo build Windows installers, create a release-version commit and a new annotated tag,
 echo then atomically push the current branch and tag to origin.
+echo Any local commits ahead of origin will be included in that push.
 echo It will not stage or commit unrelated files and will never overwrite an existing tag.
 choice /c YN /n /m "Continue? [Y/N] "
 if errorlevel 2 (

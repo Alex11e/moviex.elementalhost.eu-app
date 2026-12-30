@@ -26,7 +26,7 @@ test("release workflow installs npm dependencies before tests", () => {
   assert.ok(testIndex > installIndex);
 });
 
-test("release batch requires a clean, synchronized release branch", () => {
+test("release batch requires a clean branch that is not behind or diverged", () => {
   const releaseBat = fs.readFileSync(
     path.join(__dirname, "..", "APP", "release.bat"),
     "utf8"
@@ -34,6 +34,9 @@ test("release batch requires a clean, synchronized release branch", () => {
   assert.match(releaseBat, /working tree must be clean/i);
   assert.match(releaseBat, /git fetch --prune origin/);
   assert.match(releaseBat, /HEAD\.\.\.\@\{upstream\}/);
+  assert.match(releaseBat, /counts -notmatch '\^\\d\+\\s\+0\$'/);
+  assert.match(releaseBat, /local commits ahead of origin will be included/i);
+  assert.match(releaseBat, /behind or diverged from origin/i);
   assert.match(releaseBat, /already exists.*never replaced/i);
   assert.doesNotMatch(releaseBat, /git tag -d/);
   assert.doesNotMatch(releaseBat, /git push --force/);
