@@ -8,7 +8,7 @@ name: MovieX Connect Release
         required: true
         type: string
       android_only:
-        description: Build only the Android APK and reuse existing desktop release assets
+        description: Build only the Android TV-compatible APK and reuse existing desktop release assets
         required: false
         default: false
         type: boolean
@@ -189,7 +189,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.android_only && github.sha || env.RELEASE_TAG }}
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -252,7 +252,7 @@ jobs:
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
         run: ./APP/scripts/configure-android-signing.ps1
 
-      - name: Build and publish Android APK and AAB
+      - name: Build and publish Android APK
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

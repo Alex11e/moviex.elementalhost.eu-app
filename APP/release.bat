@@ -23,6 +23,11 @@ if errorlevel 1 (
     echo Node.js is required. Install Node.js and make sure node is available in PATH.
     exit /b 1
 )
+where npm >nul 2>&1
+if errorlevel 1 (
+    echo npm is required. Install Node.js with npm and make sure npm is available in PATH.
+    exit /b 1
+)
 
 set "MOVIEX_TAG=%~1"
 if not defined MOVIEX_TAG set /p "MOVIEX_TAG=Release tag (for example v1.2.3): "
@@ -60,6 +65,19 @@ if errorlevel 1 (
     exit /b 1
 )
 
+set "UPSTREAM="
+for /f "delims=" %%U in ('git rev-parse --abbrev-ref --symbolic-full-name "@{upstream}" 2^>nul') do set "UPSTREAM=%%U"
+if not defined UPSTREAM (
+    popd
+    echo The current branch must track a branch on origin before releasing.
+    exit /b 1
+)
+if /I not "%UPSTREAM%"=="origin/%BRANCH%" (
+    popd
+    echo The current branch must track origin/%BRANCH%.
+    exit /b 1
+)
+
 git ls-files --error-unmatch ^
     .github/workflows/release.yml ^
     APP/release.bat ^
@@ -76,22 +94,51 @@ if errorlevel 1 (
 set "DIRTY_WORKTREE="
 git status --porcelain --untracked-files=all | findstr /r /c:"." >nul
 if not errorlevel 1 set "DIRTY_WORKTREE=1"
+if defined DIRTY_WORKTREE (
+    popd
+    echo The working tree must be clean. Commit or stash changes before releasing.
+    exit /b 1
+)
 
-set "LOCAL_TAG_EXISTS="
 git show-ref --verify --quiet "refs/tags/%MOVIEX_TAG%"
-if not errorlevel 1 set "LOCAL_TAG_EXISTS=1"
+if not errorlevel 1 (
+    popd
+    echo Release tag %MOVIEX_TAG% already exists locally. Existing tags are never replaced.
+    exit /b 1
+)
 
-set "REMOTE_TAG_EXISTS="
-set "REMOTE_TAG="
-for /f "delims=" %%T in ('git ls-remote --tags origin "refs/tags/%MOVIEX_TAG%"') do set "REMOTE_TAG=1"
-if defined REMOTE_TAG set "REMOTE_TAG_EXISTS=1"
+git fetch --prune origin
+if errorlevel 1 (
+    popd
+    echo Could not fetch the latest origin branches.
+    exit /b 1
+)
+git fetch --tags origin
+if errorlevel 1 (
+    popd
+    echo Could not fetch origin tags.
+    exit /b 1
+)
+
+powershell.exe -NoProfile -Command "$counts = git rev-list --left-right --count 'HEAD...@{upstream}'; if ($LASTEXITCODE -ne 0 -or $counts -notmatch '^0\s+0$') { exit 1 }"
+if errorlevel 1 (
+    popd
+    echo The current branch is not exactly synchronized with origin. Pull or push changes before releasing.
+    exit /b 1
+)
+
+git show-ref --verify --quiet "refs/tags/%MOVIEX_TAG%"
+if not errorlevel 1 (
+    popd
+    echo Release tag %MOVIEX_TAG% already exists on origin. Existing tags are never replaced.
+    exit /b 1
+)
 
 echo.
-echo This will update the app version, run tests, build Windows installers,
-if defined DIRTY_WORKTREE echo commit all existing working-tree changes,
-if defined LOCAL_TAG_EXISTS echo replace the existing local tag %MOVIEX_TAG%,
-if defined REMOTE_TAG_EXISTS echo replace the existing remote tag %MOVIEX_TAG%,
-echo create tag %MOVIEX_TAG%, and push the branch and tag.
+echo This will update only the MovieX Connect version files, run Rust and Node tests,
+echo build Windows installers, create a release-version commit and a new annotated tag,
+echo then atomically push the current branch and tag to origin.
+echo It will not stage or commit unrelated files and will never overwrite an existing tag.
 choice /c YN /n /m "Continue? [Y/N] "
 if errorlevel 2 (
     popd
@@ -99,10 +146,10 @@ if errorlevel 2 (
     exit /b 1
 )
 
-cargo tauri --version >nul 2>&1
+cargo tauri --version 2>&1 | findstr /r /c:"tauri-cli 2\." >nul
 if errorlevel 1 (
-    echo Installing the Tauri v2 CLI...
-    cargo install tauri-cli --version "^2" --locked
+    echo Installing or updating the Tauri v2 CLI...
+    cargo install tauri-cli --version "^2" --locked --force
     if errorlevel 1 goto :failed
     if exist "%USERPROFILE%\.cargo\bin" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 )
@@ -128,28 +175,28 @@ popd
 
 git diff --check
 if errorlevel 1 goto :failed
-git add --all
+git add -- APP/Cargo.toml APP/Cargo.lock APP/tauri.conf.json
 if errorlevel 1 goto :failed
 git diff --cached --quiet
 if errorlevel 2 goto :failed
 if errorlevel 1 (
-    git commit -m "Release MovieX Connect %MOVIEX_TAG%"
+    git commit -m "Release MovieX Connect %MOVIEX_TAG%" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
     if errorlevel 1 goto :failed
 ) else (
     echo Version files already match %MOVIEX_TAG%; no release commit is needed.
 )
-if defined LOCAL_TAG_EXISTS git tag -d "%MOVIEX_TAG%"
-if errorlevel 1 goto :failed
+
+git show-ref --verify --quiet "refs/tags/%MOVIEX_TAG%"
+if not errorlevel 1 (
+    echo Release tag %MOVIEX_TAG% appeared during the build. No existing tag was changed.
+    goto :failed
+)
 git tag -a "%MOVIEX_TAG%" -m "MovieX Connect %MOVIEX_TAG%"
 if errorlevel 1 goto :failed
-if defined REMOTE_TAG_EXISTS (
-    git push --force origin ":refs/tags/%MOVIEX_TAG%"
-    if errorlevel 1 goto :failed
-)
 git push --atomic origin "HEAD:refs/heads/%BRANCH%" "refs/tags/%MOVIEX_TAG%"
 if errorlevel 1 (
-    echo Push failed. The local commit and tag were kept; inspect Git status before retrying.
-    echo After fixing remote access, push the branch and tag to origin. Do not delete the tag blindly.
+    echo Push failed. The local release commit and tag were kept; inspect Git status before retrying.
+    echo No remote tag was deleted or overwritten.
     popd
     exit /b 1
 )

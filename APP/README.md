@@ -82,7 +82,7 @@ cargo test
 
 ## GitHub releases
 
-The workflow in `.github/workflows/release.yml` publishes platform installers for release tags. From the repository root, `APP\release.bat v1.2.3` prepares and pushes a release. Review the script before use: it commits current working-tree changes and updates local and remote tags.
+The workflow in `.github/workflows/release.yml` publishes platform installers for release tags. From a clean, up-to-date branch tracking `origin`, run `APP\release.bat v1.2.3` to validate, build, create a version-only commit if needed and a new tag, then push both atomically. It never stages unrelated files or replaces existing tags. Review the displayed actions and confirm before the commit and push.
 
 Android builds are opt-in via the `MOVIEX_ANDROID_RELEASE` repository variable and Android signing secrets. iOS builds are opt-in via `MOVIEX_IOS_RELEASE` and Apple signing/provisioning secrets. Store submission is not automated.
 
