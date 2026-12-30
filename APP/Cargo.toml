@@ -1,6 +1,6 @@
 [package]
 name = "moviex-connect"
-version = "1.0.6"
+version = "1.0.7"
 description = "MovieX desktop and TV pairing connector"
 edition = "2021"
 rust-version = "1.77"
