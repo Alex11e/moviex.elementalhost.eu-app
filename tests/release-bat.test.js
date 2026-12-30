@@ -86,7 +86,7 @@ test("Android-only release checks out the requested release tag", () => {
   assert.match(workflow, /name: Build and publish Android APK/);
 });
 
-test("macOS architectures cross-compile on the Intel runner", () => {
+test("macOS architectures build sequentially in one Intel runner job", () => {
   const workflow = fs.readFileSync(
     path.join(__dirname, "..", ".github", "workflows", "release.yml"),
     "utf8"
@@ -95,13 +95,21 @@ test("macOS architectures cross-compile on the Intel runner", () => {
     workflow.indexOf("  release-desktop:"),
     workflow.indexOf("  release-android:")
   );
-  assert.match(
-    desktopJob,
-    /platform: macos-15-intel\s+architecture: arm64\s+rust-target: aarch64-apple-darwin/
+  assert.equal(
+    (desktopJob.match(/platform: macos-15-intel/g) || []).length,
+    1
   );
   assert.match(
     desktopJob,
-    /platform: macos-15-intel\s+architecture: x86_64\s+rust-target: x86_64-apple-darwin/
+    /platform: macos-15-intel\s+architecture: "arm64 \+ x86_64"/
+  );
+  assert.match(
+    desktopJob,
+    /name: Build and publish Apple Silicon macOS installer[\s\S]*?args: "--target aarch64-apple-darwin --bundles dmg"/
+  );
+  assert.match(
+    desktopJob,
+    /name: Build and publish Intel macOS installer[\s\S]*?args: "--target x86_64-apple-darwin --bundles dmg"/
   );
   assert.doesNotMatch(desktopJob, /platform: macos-15(?:\s|$)/);
 });

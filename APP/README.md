@@ -86,7 +86,7 @@ The workflow in `.github/workflows/release.yml` publishes platform installers fo
 
 To rebuild assets for an existing release without changing its tag, run `APP\release.bat --rebuild-assets v1.0.7`. This requires an authenticated GitHub CLI session, confirms before dispatch, and replaces only release assets with matching names.
 
-Both macOS DMG architectures are cross-compiled on GitHub's `macos-15-intel` runner to avoid the capacity-constrained ARM runner pool.
+Both macOS DMG architectures are built sequentially in one GitHub Actions job on the `macos-15-intel` runner, avoiding separate queued macOS jobs.
 
 Android builds are opt-in via the `MOVIEX_ANDROID_RELEASE` repository variable and Android signing secrets. iOS builds are opt-in via `MOVIEX_IOS_RELEASE` and Apple signing/provisioning secrets. Store submission is not automated.
 
