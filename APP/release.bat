@@ -13,6 +13,28 @@ if errorlevel 1 (
     echo Windows PowerShell is not available.
     exit /b 1
 )
+set "REBUILD_ASSETS="
+if /I "%~1"=="--rebuild-assets" goto :rebuild_arguments
+set "MOVIEX_TAG=%~1"
+if not defined MOVIEX_TAG set /p "MOVIEX_TAG=Release tag (for example v1.2.3): "
+goto :validate_tag
+
+:rebuild_arguments
+set "REBUILD_ASSETS=1"
+set "MOVIEX_TAG=%~2"
+if not defined MOVIEX_TAG (
+    echo Usage: APP\release.bat --rebuild-assets v1.2.3
+    exit /b 1
+)
+
+:validate_tag
+powershell.exe -NoProfile -Command "if ($env:MOVIEX_TAG -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$') { exit 1 }"
+if errorlevel 1 (
+    echo Invalid version. Use vMAJOR.MINOR.PATCH, optionally with a prerelease suffix.
+    exit /b 1
+)
+if defined REBUILD_ASSETS goto :rebuild_existing_assets
+
 where cargo >nul 2>&1
 if errorlevel 1 (
     echo Rust and Cargo are required. Install Rust with the MSVC toolchain first.
@@ -26,15 +48,6 @@ if errorlevel 1 (
 where npm >nul 2>&1
 if errorlevel 1 (
     echo npm is required. Install Node.js with npm and make sure npm is available in PATH.
-    exit /b 1
-)
-
-set "MOVIEX_TAG=%~1"
-if not defined MOVIEX_TAG set /p "MOVIEX_TAG=Release tag (for example v1.2.3): "
-
-powershell.exe -NoProfile -Command "if ($env:MOVIEX_TAG -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$') { exit 1 }"
-if errorlevel 1 (
-    echo Invalid version. Use vMAJOR.MINOR.PATCH, optionally with a prerelease suffix.
     exit /b 1
 )
 
@@ -214,3 +227,50 @@ popd
 popd
 echo Release preparation failed. No automatic reset or cleanup was performed.
 exit /b 1
+
+:rebuild_existing_assets
+where gh >nul 2>&1
+if errorlevel 1 (
+    echo GitHub CLI is required to rebuild assets for an existing release.
+    exit /b 1
+)
+gh auth status >nul 2>&1
+if errorlevel 1 (
+    echo Sign in to GitHub CLI first with: gh auth login
+    exit /b 1
+)
+pushd "%~dp0.." >nul 2>&1
+if errorlevel 1 (
+    echo Could not open the repository folder containing APP.
+    exit /b 1
+)
+git rev-parse --show-toplevel >nul 2>&1
+if errorlevel 1 (
+    popd
+    echo This folder is not inside a Git repository.
+    exit /b 1
+)
+gh release view "%MOVIEX_TAG%" --repo Alex11e/moviex.elementalhost.eu-app >nul 2>&1
+if errorlevel 1 (
+    popd
+    echo GitHub release %MOVIEX_TAG% was not found. Existing releases only can be rebuilt.
+    exit /b 1
+)
+echo.
+echo This will keep tag %MOVIEX_TAG% unchanged and dispatch the GitHub release workflow.
+echo Existing assets with matching names will be replaced by the workflow.
+choice /c YN /n /m "Rebuild assets for %MOVIEX_TAG%? [Y/N] "
+if errorlevel 2 (
+    popd
+    echo Asset rebuild cancelled.
+    exit /b 1
+)
+gh workflow run release.yml --repo Alex11e/moviex.elementalhost.eu-app --ref main --field release_tag=%MOVIEX_TAG%
+if errorlevel 1 (
+    popd
+    echo Could not dispatch the release workflow.
+    exit /b 1
+)
+echo Asset rebuild workflow queued for %MOVIEX_TAG%. The tag was not changed.
+popd
+exit /b 0

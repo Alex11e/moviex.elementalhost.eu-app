@@ -56,6 +56,21 @@ test("release batch commits only version files and pushes branch and tag atomica
   assert.match(releaseBat, /git push --atomic origin/);
 });
 
+test("existing release assets can be rebuilt without moving the tag", () => {
+  const releaseBat = fs.readFileSync(
+    path.join(__dirname, "..", "APP", "release.bat"),
+    "utf8"
+  );
+  assert.match(releaseBat, /--rebuild-assets/);
+  assert.match(releaseBat, /gh release view "%MOVIEX_TAG%"/);
+  assert.match(
+    releaseBat,
+    /gh workflow run release\.yml .*--ref main --field release_tag=%MOVIEX_TAG%/
+  );
+  assert.match(releaseBat, /keep tag %MOVIEX_TAG% unchanged/i);
+  assert.match(releaseBat, /matching names will be replaced/i);
+});
+
 test("Android-only release checks out the requested release tag", () => {
   const workflow = fs.readFileSync(
     path.join(__dirname, "..", ".github", "workflows", "release.yml"),
