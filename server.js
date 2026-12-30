@@ -3,6 +3,7 @@
 require("dotenv").config();
 
 const crypto = require("node:crypto");
+const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 const { promisify, isDeepStrictEqual } = require("node:util");
@@ -22,6 +23,8 @@ const createLocalVideosRouter = require("./local-videos");
 const createDirectMessagesRouter = require("./direct-messages");
 const createActivityRouter = require("./activity");
 const createScreenShareRouter = require("./screen-share");
+const createRoomSignaling = require("./room-signaling");
+const createMysqlBackupManager = require("./mysql-backup");
 
 const app = express();
 const ROOT = __dirname;
@@ -47,6 +50,9 @@ const PUBLIC_BASE_URL = normalizePublicBaseUrl(process.env.PUBLIC_BASE_URL);
 const TMDB_ACCESS_TOKEN = process.env.TMDB_ACCESS_TOKEN;
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "kellacsati@gmail.com").trim().toLowerCase();
 const TMDB_API_BASE = "https://api.themoviedb.org/3";
+const WATCH_REGION = /^[A-Z]{2}$/.test(String(process.env.TMDB_WATCH_REGION || "").trim().toUpperCase())
+  ? String(process.env.TMDB_WATCH_REGION).trim().toUpperCase()
+  : "HU";
 const SESSION_COOKIE = "moviex.sid";
 const USER_SESSION_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_MAX_AGE = 365 * 24 * 60 * 60 * 1000;
@@ -64,6 +70,64 @@ const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY || "";
 const TURNSTILE_REQUIRED = /^(1|true|yes)$/i.test(process.env.TURNSTILE_REQUIRED || "");
 const MAINTENANCE_ACTIVE = /^(1|true|yes)$/i.test(process.env.MAINTENANCE_ACTIVE || "");
 const MAINTENANCE_MESSAGE = (process.env.MAINTENANCE_MESSAGE || "A weboldal karbantartás alatt áll.").trim();
+const SITE_EFFECTS_CONFIG_PATH = path.resolve(process.env.SITE_EFFECTS_CONFIG || "data/site-effects.json");
+const DEFAULT_SITE_EFFECTS = {
+  enabled: true,
+  effect: "christmas",
+  sound: true,
+  autoStart: true,
+  allowUserDisable: true,
+  durationSeconds: 12
+};
+let SITE_EFFECTS = { ...DEFAULT_SITE_EFFECTS };
+
+function normalizeSiteEffects(value) {
+  const source = value && typeof value === "object" ? value : {};
+  const allowedEffects = new Set(["christmas", "halloween", "new-year", "confetti", "snowfall"]);
+  const durationSeconds = Number(source.durationSeconds);
+  return {
+    enabled: source.enabled === true,
+    effect: allowedEffects.has(String(source.effect)) ? String(source.effect) : DEFAULT_SITE_EFFECTS.effect,
+    sound: source.sound !== false,
+    autoStart: source.autoStart !== false,
+    allowUserDisable: source.allowUserDisable !== false,
+    durationSeconds: Number.isFinite(durationSeconds)
+      ? Math.min(60, Math.max(5, Math.round(durationSeconds)))
+      : DEFAULT_SITE_EFFECTS.durationSeconds
+  };
+}
+
+function loadSiteEffects() {
+  try {
+    if (!fs.existsSync(SITE_EFFECTS_CONFIG_PATH)) return { ...DEFAULT_SITE_EFFECTS };
+    return normalizeSiteEffects(JSON.parse(fs.readFileSync(SITE_EFFECTS_CONFIG_PATH, "utf8")));
+  } catch (error) {
+    logServerEvent("warn", "site_effects_config_invalid", { error: safeLogErrorMessage(error) });
+    return { ...DEFAULT_SITE_EFFECTS };
+  }
+}
+
+function saveSiteEffects(value) {
+  fs.mkdirSync(path.dirname(SITE_EFFECTS_CONFIG_PATH), { recursive: true });
+  const temporaryPath = `${SITE_EFFECTS_CONFIG_PATH}.${process.pid}.tmp`;
+  fs.writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  fs.renameSync(temporaryPath, SITE_EFFECTS_CONFIG_PATH);
+}
+
+SITE_EFFECTS = loadSiteEffects();
+const mysqlBackup = createMysqlBackupManager({
+  enabled: db.driver === "mysql",
+  host: process.env.MYSQL_HOST || "127.0.0.1",
+  port: Number(process.env.MYSQL_PORT || 3306),
+  user: process.env.MYSQL_USER || "",
+  password: process.env.MYSQL_PASSWORD || "",
+  database: process.env.MYSQL_DATABASE || "",
+  directory: path.resolve(process.env.MYSQL_BACKUP_DIRECTORY || "data/mysql-backups"),
+  configPath: path.resolve(process.env.MYSQL_BACKUP_CONFIG || "data/mysql-backup-settings.json"),
+  mysqldumpPath: process.env.MYSQLDUMP_PATH || "mysqldump",
+  mysqlPath: process.env.MYSQL_PATH || "mysql",
+  log: logServerEvent
+});
 let PUBLIC_ANNOUNCEMENTS = [];
 try {
   PUBLIC_ANNOUNCEMENTS = JSON.parse(process.env.PUBLIC_ANNOUNCEMENTS || "[]");
@@ -104,6 +168,7 @@ const STATIC_FILES = new Map([
   ["/js/catalog-merge.js", "js/catalog-merge.js"],
   ["/js/recommendations.js", "js/recommendations.js"],
   ["/js/library.js", "js/library.js"],
+  ["/js/site-effects.js", "js/site-effects.js"],
   ["/js/search-history.js", "js/search-history.js"],
   ["/js/list-backup.js", "js/list-backup.js"],
   ["/js/maintenance.js", "js/maintenance.js"],
@@ -612,6 +677,27 @@ function normalizeResults(results, fallbackType) {
   return (results || []).map((item) => normalizeTitle(item, fallbackType)).filter(Boolean);
 }
 
+function normalizeProviderList(payload, region) {
+  const results = Array.isArray(payload?.results) ? payload.results : [];
+  return results
+    .filter((provider) => provider && Number.isSafeInteger(Number(provider.provider_id)) &&
+      Number(provider.provider_id) > 0 && typeof provider.provider_name === "string" &&
+      provider.provider_name.trim())
+    .map((provider) => {
+      const priority = Number(provider.display_priorities?.[region]) ||
+        Number(provider.display_priority) || 999;
+      return {
+        id: Number(provider.provider_id),
+        name: provider.provider_name.trim().slice(0, 80),
+        logoPath: typeof provider.logo_path === "string" && /^\/[\w./-]{1,250}$/.test(provider.logo_path)
+          ? provider.logo_path : "",
+        priority: Number.isFinite(priority) && priority > 0 ? priority : 999
+      };
+    })
+    .sort((left, right) => left.priority - right.priority || left.name.localeCompare(right.name, "hu"))
+    .slice(0, 80);
+}
+
 function normalizeCatalogRecord(record, mediaType, tmdbId) {
   const validImage = (value) => {
     if (typeof value !== "string") return "";
@@ -999,7 +1085,14 @@ const localVideosRouter = createLocalVideosRouter({
 app.use(localVideosRouter);
 app.use(createDirectMessagesRouter({ db, requireAuth }));
 app.use(createActivityRouter({ db, requireAuth, requireAdmin, playbackLeaseMs: PLAYBACK_LEASE_MS }));
-app.use(createScreenShareRouter({ db, requireAuth, requireAdmin }));
+const screenShareRouter = createScreenShareRouter({ db, requireAuth, requireAdmin });
+app.use(screenShareRouter);
+const roomSignalingRouter = createRoomSignaling({
+  requireAuth,
+  iceServers: screenShareRouter.getIceServers(),
+  publicBaseUrl: PUBLIC_BASE_URL
+});
+app.use(roomSignalingRouter);
 
 function validEmail(value) {
   return typeof value === "string" && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
@@ -1755,6 +1848,93 @@ app.get("/api/catalog", async (request, response, next) => {
   }
 });
 
+app.get("/api/providers", async (request, response, next) => {
+  const requestedType = request.query.type;
+  const types = requestedType === "movie" || requestedType === "tv"
+    ? [requestedType] : ["movie", "tv"];
+  try {
+    const payloads = await Promise.all(types.map((type) =>
+      requestTmdb(`watch/providers/${type}`, { watch_region: WATCH_REGION })));
+    const merged = new Map();
+    payloads.forEach((payload) => {
+      for (const provider of normalizeProviderList(payload, WATCH_REGION)) {
+        const existing = merged.get(provider.id);
+        if (existing) {
+          existing.priority = Math.min(existing.priority, provider.priority);
+          if (!existing.logoPath) existing.logoPath = provider.logoPath;
+        } else {
+          merged.set(provider.id, provider);
+        }
+      }
+    });
+    const providers = [...merged.values()]
+      .sort((left, right) => left.priority - right.priority || left.name.localeCompare(right.name, "hu"))
+      .slice(0, 60);
+    response.set("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
+    response.json({ region: WATCH_REGION, providers });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/providers/:providerId/titles", async (request, response, next) => {
+  const providerId = Number(request.params.providerId);
+  const page = request.query.page === undefined ? 1 : Number(request.query.page);
+  const requestedType = request.query.type;
+  const type = requestedType === "movie" || requestedType === "tv" ? requestedType : "all";
+  if (!Number.isSafeInteger(providerId) || providerId < 1 || providerId > 1_000_000 ||
+      !Number.isInteger(page) || page < 1 || page > 500) {
+    return response.status(400).json({
+      code: "invalid_provider_query",
+      message: "Érvénytelen szolgáltató vagy oldalszám."
+    });
+  }
+
+  try {
+    const parameters = {
+      with_watch_providers: String(providerId),
+      watch_region: WATCH_REGION,
+      sort_by: "popularity.desc",
+      include_adult: "false",
+      page
+    };
+    const types = type === "all" ? ["movie", "tv"] : [type];
+    const payloads = await Promise.all(types.map((itemType) =>
+      requestTmdb(itemType === "movie" ? "discover/movie" : "discover/tv", parameters)));
+    let results = [];
+    if (type === "all") {
+      const movieResults = normalizeResults(payloads[0]?.results, "movie");
+      const tvResults = normalizeResults(payloads[1]?.results, "tv");
+      const seen = new Set();
+      const maxLength = Math.max(movieResults.length, tvResults.length);
+      for (let index = 0; index < maxLength; index++) {
+        for (const item of [movieResults[index], tvResults[index]]) {
+          if (!item || seen.has(item.key)) continue;
+          seen.add(item.key);
+          results.push(item);
+        }
+      }
+    } else {
+      results = normalizeResults(payloads[0]?.results, type);
+    }
+    const totalPages = Math.min(
+      Math.max(...payloads.map((payload) => Number(payload?.total_pages) || 1), 1), 500);
+    const totalResults = payloads.reduce((sum, payload) => sum + (Number(payload?.total_results) || 0), 0);
+    response.set("Cache-Control", "public, max-age=300, stale-while-revalidate=1800");
+    response.json({
+      providerId,
+      region: WATCH_REGION,
+      type,
+      results,
+      page,
+      totalPages,
+      totalResults
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 async function searchCatalog(request, response, next) {
   const query = typeof request.query.query === "string" ? request.query.query.trim() : "";
   const page = request.query.page === undefined ? 1 : Number(request.query.page);
@@ -1784,15 +1964,17 @@ app.get("/api/search", searchCatalog);
 function normalizeWatchProviders(providersPayload) {
   const results = providersPayload?.["watch/providers"]?.results ?? providersPayload?.results;
   if (!results || typeof results !== "object") return null;
-  const region = results.HU ? "HU"
-    : results.US ? "US"
-      : Object.keys(results).find((code) => results[code] && typeof results[code] === "object");
+  const region = results[WATCH_REGION] ? WATCH_REGION
+    : results.HU ? "HU"
+      : results.US ? "US"
+        : Object.keys(results).find((code) => results[code] && typeof results[code] === "object");
   const entry = region ? results[region] : null;
   if (!entry || typeof entry !== "object") return null;
   const cleanList = (list) => (Array.isArray(list) ? list : [])
     .filter((provider) => provider && typeof provider.provider_name === "string" && provider.provider_name.trim())
     .slice(0, 8)
     .map((provider) => ({
+      id: Number.isSafeInteger(Number(provider.provider_id)) ? Number(provider.provider_id) : null,
       name: provider.provider_name.trim(),
       logoPath: typeof provider.logo_path === "string" ? provider.logo_path : ""
     }));
@@ -2094,6 +2276,18 @@ app.get("/api/auth/me", (request, response) => {
   response.json({ user: request.user || null });
 });
 
+app.post("/api/auth/refresh", requireAuth, async (request, response) => {
+  const token = readSessionToken(request);
+  const maxAge = sessionMaxAge(request.user);
+  const expiresAt = Date.now() + maxAge;
+  await db.run(
+    "UPDATE sessions SET expires_at = ? WHERE token_hash = ?",
+    [expiresAt, request.sessionTokenHash]
+  );
+  response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+  response.json({ user: request.user, expiresAt });
+});
+
 app.patch("/api/auth/me", requireAuth, async (request, response) => {
   const body = request.body || {};
   let displayName = typeof request.user.displayName === "string" ? request.user.displayName : "";
@@ -2184,12 +2378,29 @@ app.delete("/api/auth/sessions", requireAuth, async (request, response) => {
 app.get("/api/public-config", (request, response) => {
   response.json({
     publicBaseUrl: PUBLIC_BASE_URL,
+    siteEffects: SITE_EFFECTS,
     turnstile: {
       required: TURNSTILE_REQUIRED,
       enabled: Boolean(TURNSTILE_SITE_KEY && TURNSTILE_SECRET_KEY),
       siteKey: TURNSTILE_SITE_KEY
     }
   });
+});
+
+app.get("/api/admin/site-effects", requireAdmin, (request, response) => {
+  response.json({ siteEffects: SITE_EFFECTS });
+});
+
+app.put("/api/admin/site-effects", requireAdmin, async (request, response, next) => {
+  try {
+    const siteEffects = normalizeSiteEffects(request.body);
+    saveSiteEffects(siteEffects);
+    SITE_EFFECTS = siteEffects;
+    await recordAdminAudit(request.user, "site_effects.update", "", `${siteEffects.effect}, ${siteEffects.enabled ? "bekapcsolva" : "kikapcsolva"}`);
+    response.json({ ok: true, siteEffects });
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.get("/api/health", (request, response) => {
@@ -2221,6 +2432,193 @@ app.get("/api/admin/overview", requireAdmin, async (request, response, next) => 
       reviews: Number(reviews.count || 0),
       sharedLists: Number(sharedLists.count || 0)
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/admin/diagnostics", requireAdmin, async (request, response, next) => {
+  try {
+    const [catalog, links, uploadedVideos, folderVideos, disabledPreferences] = await Promise.all([
+      db.get("SELECT COUNT(*) AS count FROM catalog_titles"),
+      db.get("SELECT COUNT(*) AS count FROM media_links"),
+      db.get("SELECT COUNT(*) AS count FROM uploaded_videos"),
+      db.get("SELECT COUNT(*) AS count FROM folder_videos"),
+      db.get("SELECT COUNT(*) AS count FROM screen_share_preferences WHERE enabled = 0")
+    ]);
+    const shareStats = typeof screenShareRouter.getStats === "function"
+      ? screenShareRouter.getStats() : { active: 0, pending: 0, connected: 0, calls: 0 };
+    const backupStatus = mysqlBackup.getStatus();
+    const backupCount = db.driver === "mysql"
+      ? await mysqlBackup.listBackups().then((items) => items.length).catch(() => null)
+      : 0;
+    const memory = process.memoryUsage();
+    response.set("Cache-Control", "no-store");
+    response.json({
+      tmdbConfigured: Boolean(TMDB_ACCESS_TOKEN),
+      watchRegion: WATCH_REGION,
+      database: db.driver,
+      catalogTitles: Number(catalog.count || 0),
+      mediaLinks: Number(links.count || 0),
+      uploadedVideos: Number(uploadedVideos.count || 0),
+      folderVideos: Number(folderVideos.count || 0),
+      screenShare: {
+        active: Number(shareStats.active || 0),
+        pending: Number(shareStats.pending || 0),
+        connected: Number(shareStats.connected || 0),
+        calls: Number(shareStats.calls || 0),
+        disabledUsers: Number(disabledPreferences.count || 0)
+      },
+      mysqlBackup: {
+        available: db.driver === "mysql",
+        enabled: backupStatus.enabled,
+        running: backupStatus.running,
+        restoring: backupStatus.restoring,
+        backupCount,
+        lastBackupAt: backupStatus.lastBackup?.createdAt || null,
+        lastBackupName: backupStatus.lastBackup?.name || null,
+        lastBackupSizeBytes: backupStatus.lastBackup?.sizeBytes || null,
+        lastError: backupStatus.lastError || "",
+        nextRunAt: backupStatus.nextRunAt || null
+      },
+      server: {
+        nodeVersion: process.version,
+        uptimeSeconds: Math.round(process.uptime()),
+        rssBytes: memory.rss,
+        heapUsedBytes: memory.heapUsed
+      },
+      generatedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+function mysqlBackupRequired(response) {
+  return response.status(409).json({
+    code: "mysql_required",
+    message: "A mentés csak MySQL adatbázis használatakor érhető el."
+  });
+}
+
+app.get("/api/admin/mysql-backups", requireAdmin, async (request, response, next) => {
+  try {
+    if (db.driver !== "mysql") return mysqlBackupRequired(response);
+    const [backups, status] = await Promise.all([mysqlBackup.listBackups(), Promise.resolve(mysqlBackup.getStatus())]);
+    const summary = {
+      count: backups.length,
+      totalBytes: backups.reduce((sum, backup) => sum + backup.sizeBytes, 0),
+      newestAt: backups[0]?.createdAt || null,
+      oldestAt: backups.length ? backups[backups.length - 1].createdAt : null
+    };
+    response.set("Cache-Control", "no-store");
+    response.json({ backups, status, summary });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.patch("/api/admin/mysql-backups/settings", requireAdmin, async (request, response, next) => {
+  try {
+    if (db.driver !== "mysql") return mysqlBackupRequired(response);
+    const intervalSeconds = Number(request.body?.intervalSeconds);
+    const retention = Number(request.body?.retention);
+    const enabled = request.body?.enabled;
+    if (typeof enabled !== "boolean" || !Number.isInteger(intervalSeconds) ||
+        intervalSeconds < 60 || intervalSeconds > 86400 ||
+        !Number.isInteger(retention) || retention < 1 || retention > 100) {
+      return response.status(400).json({ code: "invalid_backup_settings", message: "Érvénytelen mentési beállítás." });
+    }
+    const status = await mysqlBackup.updateSettings({
+      enabled,
+      intervalMs: intervalSeconds * 1000,
+      retention
+    });
+    await recordAdminAudit(request.user, "mysql_backup.settings", "", `Mentés: ${enabled ? "be" : "ki"}, ${intervalSeconds} mp, ${retention} példány`);
+    response.json({ status });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/admin/mysql-backups", requireAdmin, async (request, response, next) => {
+  try {
+    if (db.driver !== "mysql") return mysqlBackupRequired(response);
+    if (mysqlBackup.isRunning()) {
+      return response.status(409).json({
+        code: "backup_in_progress",
+        message: "Már fut egy mentés, kérlek várj a befejezéséig."
+      });
+    }
+    const backup = await mysqlBackup.createBackup();
+    await recordAdminAudit(request.user, "mysql_backup.create", backup.name, `${backup.sizeBytes} bájt`);
+    response.status(201).json({ backup });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/admin/mysql-backups/restore", requireAdmin, async (request, response, next) => {
+  try {
+    if (db.driver !== "mysql") return mysqlBackupRequired(response);
+    const name = String(request.body?.name || "");
+    if (request.body?.confirm !== "VISSZAÁLLÍTÁS") {
+      return response.status(400).json({ code: "restore_confirmation_required", message: "A visszaállítást külön kell megerősíteni." });
+    }
+    await mysqlBackup.restoreBackup(name);
+    await recordAdminAudit(request.user, "mysql_backup.restore", name, "MySQL adatbázis visszaállítva");
+    response.json({ ok: true, name });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/admin/mysql-backups/verify", requireAdmin, async (request, response, next) => {
+  try {
+    if (db.driver !== "mysql") return mysqlBackupRequired(response);
+    const name = String(request.body?.name || "");
+    const result = await mysqlBackup.verifyBackup(name);
+    await recordAdminAudit(
+      request.user,
+      "mysql_backup.verify",
+      result.name,
+      result.valid ? "Ellenőrzés sikeres" : "Ellenőrzés hibát talált"
+    );
+    response.json({ result });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete("/api/admin/mysql-backups/:name", requireAdmin, async (request, response, next) => {
+  try {
+    if (db.driver !== "mysql") return mysqlBackupRequired(response);
+    const name = String(request.params.name || "");
+    await mysqlBackup.deleteBackup(name);
+    await recordAdminAudit(request.user, "mysql_backup.delete", name, "Mentési fájl törölve");
+    response.json({ ok: true, name });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/admin/mysql-backups/:name/download", requireAdmin, async (request, response, next) => {
+  try {
+    if (db.driver !== "mysql") return mysqlBackupRequired(response);
+    const name = String(request.params.name || "");
+    const backup = await mysqlBackup.getBackup(name);
+    await recordAdminAudit(request.user, "mysql_backup.download", backup.name, `${backup.sizeBytes} bájt letöltve`);
+    response.set("Cache-Control", "no-store");
+    response.set("X-Content-Type-Options", "nosniff");
+    response.set("Content-Type", "application/sql; charset=utf-8");
+    response.set("Content-Length", String(backup.sizeBytes));
+    response.set("Content-Disposition", `attachment; filename="${backup.name}"`);
+    const stream = fs.createReadStream(backup.path);
+    stream.on("error", (error) => {
+      if (!response.headersSent) next(error);
+      else response.destroy(error);
+    });
+    stream.pipe(response);
   } catch (error) {
     next(error);
   }
@@ -4505,6 +4903,20 @@ async function runCatalogMergeJob(job, actor) {
         });
       } catch (error) {
         const message = safeLogErrorMessage(error);
+        if (/TMDB API hibát jelzett \(404\)/iu.test(message)) {
+          job.skipped++;
+          if (job.skippedExamples.length < 10) {
+            job.skippedExamples.push({
+              title: source.title,
+              reason: "A megmaradó TMDB-adatlap már nem érhető el"
+            });
+          }
+          logCatalogMergeJob(job, "skipped", {
+            title: source.title,
+            reason: "TMDB-adatlap nem található (404)"
+          });
+          continue;
+        }
         job.failed++;
         if (job.failureExamples.length < 10) job.failureExamples.push({ title: source.title, message });
         logCatalogMergeJob(job, "merge_failed", { source: source.title, message });
@@ -5035,7 +5447,7 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
   throw new Error("PORT must be a valid TCP port between 1 and 65535.");
 }
 
-db.initialize().then(initializeAdmin).then(() => {
+db.initialize().then(initializeAdmin).then(() => mysqlBackup.initialize()).then(() => {
   localVideosRouter.startFolderScanner();
   const server = app.listen(PORT, HOST, () => {
     logServerEvent("info", "server_started", {
@@ -5047,6 +5459,7 @@ db.initialize().then(initializeAdmin).then(() => {
       publicBaseUrlConfigured: Boolean(PUBLIC_BASE_URL)
     });
   });
+  roomSignalingRouter.attach(server);
   server.requestTimeout = 24 * 60 * 60 * 1000;
 }).catch((error) => {
   logServerEvent("error", "server_initialization_failed", {

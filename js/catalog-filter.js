@@ -5,7 +5,7 @@
   const SORT_VALUES = ["recent", "match", "title", "rating", "year"];
   const WATCHLIST_VALUES = ["all", "want-to-watch", "watching", "watched"];
   const MOOD_VALUES = ["all", "thrilling", "funny", "adventure", "thoughtful", "romantic", "family"];
-  const FILTER_PARAM_KEYS = ["view", "genre", "mood", "q", "type", "rating", "year", "sort", "list"];
+  const FILTER_PARAM_KEYS = ["view", "genre", "mood", "q", "type", "rating", "year", "sort", "list", "provider"];
 
   function matchesYear(year, filter) {
     if (!filter || filter === "all") return true;
@@ -25,7 +25,11 @@
     const rawYear = String(input?.year ?? "all");
     const validYear = rawYear === "all" || /^\d{4}$/.test(rawYear) ||
       ["2020s", "2010s", "2000s", "classic"].includes(rawYear);
+    const rawProvider = input?.provider === undefined || input?.provider === null
+      ? "" : String(input.provider).trim();
+    const safeProvider = /^\d{1,7}$/.test(rawProvider) ? rawProvider : "";
     return {
+      provider: safeProvider,
       view: VIEW_VALUES.includes(input?.view) ? input.view : "discover",
       genre: safeGenre || "all",
       mood: MOOD_VALUES.includes(input?.mood) ? input.mood : "all",
@@ -49,6 +53,7 @@
     if (normalized.rating !== "0") params.set("rating", normalized.rating);
     if (normalized.year !== "all") params.set("year", normalized.year);
     if (normalized.sort !== "recent") params.set("sort", normalized.sort);
+    if (normalized.provider) params.set("provider", normalized.provider);
     if (normalized.watchlist !== "all") params.set("list", normalized.watchlist);
     return params.toString();
   }
@@ -65,6 +70,7 @@
       rating: params.get("rating") || undefined,
       year: params.get("year") || undefined,
       sort: params.get("sort") || undefined,
+      provider: params.get("provider") || undefined,
       watchlist: params.get("list") || undefined
     });
   }

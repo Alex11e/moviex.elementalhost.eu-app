@@ -1,10 +1,10 @@
-const CACHE_NAME = "moviex-shell-v77";
-const RUNTIME_CACHE = "moviex-runtime-v77";
+const CACHE_NAME = "moviex-shell-v82";
+const RUNTIME_CACHE = "moviex-runtime-v82";
 const APP_SHELL = [
   "./", "./index.html", "./styles.css", "./app.js", "./icon.svg",
   "./js/passkey-utils.js", "./js/public-api.js", "./js/video-source-policy.js", "./js/video-source-policy.js?v=2", "./js/tv-platform.js", "./js/recap.js", "./js/catalog-filter.js", "./js/catalog-merge.js", "./js/recommendations.js", "./js/library.js",
   "./js/search-history.js", "./js/list-backup.js",
-  "./js/maintenance.js", "./js/site-announcements.js", "./js/direct-messages.js", "./js/screen-share.js",
+  "./js/maintenance.js", "./js/site-effects.js", "./js/site-announcements.js", "./js/direct-messages.js", "./js/screen-share.js",
   "./js/turnstile.js", "./js/support-chat-widget.js", "./js/support-chat.js", "./js/support-chat.css"
 ];
 

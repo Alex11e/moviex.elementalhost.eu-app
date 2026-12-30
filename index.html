@@ -29,11 +29,26 @@
     <script src="./js/support-chat-widget.js" defer></script>
     <script src="./js/support-chat.js" defer></script>
     <script src="./js/maintenance.js" defer></script>
+    <script src="./js/site-effects.js" defer></script>
     <script src="./app.js" defer></script>
     <script src="./js/direct-messages.js" defer></script>
     <script src="./js/screen-share.js" defer></script>
   </head>
   <body>
+    <div id="site-effect-overlay" class="site-effect-overlay" hidden aria-hidden="true">
+      <canvas id="site-effect-canvas" aria-hidden="true"></canvas>
+      <div class="site-effect-glow" aria-hidden="true"></div>
+      <div class="site-effect-content" role="dialog" aria-labelledby="site-effect-title">
+        <p class="site-effect-eyebrow">MOVIEX · ÜNNEPI ATMOSZFÉRA</p>
+        <h2 id="site-effect-title">Kellemes ünnepeket!</h2>
+        <p id="site-effect-message">A MovieX ünnepi hangulatot hozott.</p>
+        <div class="site-effect-actions">
+          <button type="button" id="site-effect-enter-fullscreen" class="button button-primary">Teljes képernyő</button>
+          <button type="button" id="site-effect-disable" class="button button-quiet">Effekt kikapcsolása</button>
+        </div>
+        <button type="button" id="site-effect-close" class="site-effect-close" aria-label="Effekt bezárása">×</button>
+      </div>
+    </div>
     <div id="tv-cursor" aria-hidden="true" popover="manual" hidden></div>
     <div id="scroll-progress" aria-hidden="true"></div>
     <button id="back-to-top" type="button" aria-label="Vissza az oldal tetejére" hidden>↑</button>
@@ -195,6 +210,10 @@
               <option value="2000s">2000–2009</option>
               <option value="classic">2000 előtt</option>
             </select>
+            <label for="provider-filter">Szolgáltatás</label>
+            <select id="provider-filter">
+              <option value="">Minden szolgáltatás</option>
+            </select>
             <label for="catalog-sort">Rendezés</label>
             <select id="catalog-sort">
               <option value="recent">Alapértelmezett</option>
@@ -211,6 +230,7 @@
 
       <div class="active-filters" id="active-filters" aria-label="Aktív szűrők" aria-live="polite" hidden></div>
       <div class="filter-presets" id="filter-presets" aria-label="Mentett szűrők" hidden></div>
+      <div class="provider-browse-summary" id="provider-browse-info" aria-live="polite" hidden></div>
       <section class="saved-summary" id="saved-summary" aria-label="Saját lista állapota" hidden></section>
 
       <div id="catalog" aria-live="polite"></div>
@@ -356,7 +376,11 @@
       <div class="settings-content">
         <h2 id="screen-share-invitation-title">Képernyőmegosztási kérés</h2>
         <p id="screen-share-invitation-text"></p>
-        <p>Csak akkor indul el a megosztás, ha itt és a böngészőben is jóváhagyod. Bármikor leállíthatod. A közvetlen kapcsolatban a felek hálózati címei láthatók lehetnek.</p>
+        <p>A megosztás a böngésző saját képernyőválasztójában való jóváhagyás után indul el. Ha az automatikus elfogadás be van kapcsolva, a MovieX-kérés külön kattintás nélkül továbbmegy a böngésző képernyőválasztójához. Bármikor leállíthatod. A közvetlen kapcsolatban a felek hálózati címei láthatók lehetnek.</p>
+        <label class="screen-share-audio-toggle account-checkbox" for="screen-share-audio-toggle">
+          <input id="screen-share-audio-toggle" type="checkbox">
+          <span>Rendszerhang megosztása is (ha a böngésző támogatja)</span>
+        </label>
         <p class="form-error" id="screen-share-invitation-error" role="alert" hidden></p>
         <div class="admin-head-actions"><button class="button button-primary" id="screen-share-accept" type="button">Jóváhagyás és kiválasztás</button><button class="button button-quiet" id="screen-share-decline" type="button">Elutasítás</button></div>
       </div>
@@ -366,7 +390,28 @@
         <h2 id="screen-share-viewer-title">Képernyőmegosztás</h2>
         <p id="screen-share-viewer-status" role="status"></p>
         <video id="screen-share-remote" autoplay playsinline></video>
-        <button class="button button-quiet" id="screen-share-viewer-close" type="button">Bezárás és leállítás</button>
+        <button id="screen-share-viewer-show-controls" class="screen-share-viewer-show-controls" type="button" hidden>Vezérlők megjelenítése</button>
+        <p id="screen-share-viewer-stats" class="screen-share-viewer-stats" role="status" hidden></p>
+        <p id="screen-share-call-status" class="screen-share-call-status" role="status" hidden></p>
+        <div class="screen-share-viewer-controls">
+          <button class="button button-quiet" id="screen-share-viewer-mute" type="button" aria-pressed="false" disabled>Némítás</button>
+          <button class="button button-quiet" id="screen-share-viewer-fullscreen" type="button" disabled>Teljes képernyő</button>
+          <button class="button button-quiet" id="screen-share-viewer-pip" type="button" disabled>Kép a képben</button>
+          <button class="button button-quiet" id="screen-share-viewer-call" type="button" disabled>Hanghívás</button>
+          <button class="button button-quiet" id="screen-share-viewer-close" type="button">Bezárás és leállítás</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="screen-share-call-dialog" class="settings-dialog" aria-labelledby="screen-share-call-title">
+      <div class="settings-content">
+        <h2 id="screen-share-call-title">Hanghívás</h2>
+        <p id="screen-share-call-text"></p>
+        <p class="setting-footnote">A hanghívás közvetlen WebRTC-kapcsolaton keresztül zajlik, és nem kerül rögzítésre. A mikrofon használatához böngészőengedély szükséges.</p>
+        <p class="form-error" id="screen-share-call-error" role="alert" hidden></p>
+        <div class="admin-head-actions">
+          <button class="button button-primary" id="screen-share-call-accept" type="button">Hanghívás elfogadása</button>
+          <button class="button button-quiet" id="screen-share-call-decline" type="button">Elutasítás</button>
+        </div>
       </div>
     </dialog>
     <div id="screen-share-indicator" class="screen-share-indicator" popover="manual" hidden>
@@ -374,8 +419,19 @@
       <span id="screen-share-indicator-name"></span>
       <video id="screen-share-local" autoplay muted playsinline></video>
       <p id="screen-share-indicator-status" role="status"></p>
-      <button class="button button-quiet" id="screen-share-stop" type="button">Megosztás leállítása</button>
+      <div class="screen-share-indicator-actions">
+        <button class="button button-quiet" id="screen-share-call-start" type="button">Hanghívás</button>
+        <button class="button button-quiet" id="screen-share-indicator-hide" type="button">Elrejtés</button>
+        <button class="button button-quiet" id="screen-share-stop" type="button">Megosztás leállítása</button>
+      </div>
     </div>
+    <button id="screen-share-restore" class="screen-share-restore" type="button" hidden aria-label="Képernyőmegosztás panel megjelenítése" title="Képernyőmegosztás panel megjelenítése">Képernyő</button>
+    <div id="screen-share-call-bar" class="screen-share-call-bar" hidden>
+      <span id="screen-share-call-bar-status" role="status">Hanghívás</span>
+      <button class="button button-quiet" id="screen-share-call-mute" type="button" aria-pressed="false">Némítás</button>
+      <button class="button button-quiet" id="screen-share-call-hangup" type="button">Bontás</button>
+    </div>
+    <audio id="screen-share-call-audio" autoplay></audio>
 
     <dialog id="watch-dialog" class="watch-dialog" aria-label="Sorozatlejátszó">
       <div class="watch-header">
@@ -638,6 +694,7 @@
         </section>
         <section class="settings-panel" data-settings-panel="appearance" hidden>
           <label class="setting-row"><span><strong>Nagyobb kontraszt</strong><small>Erősebb szöveg- és fókuszjelölés.</small></span><input type="checkbox" data-setting="highContrast"></label>
+          <label class="setting-row"><span><strong>Ünnepi effektek</strong><small>Automatikus ünnepi átvezető és hang az admin által engedélyezett időszakban.</small></span><input type="checkbox" data-setting="seasonalEffects"></label>
           <div class="setting-row setting-theme-row"><span><strong>Válassz témát</strong><small>Állítsd be a kiemelőszínt.</small></span>
             <div class="theme-options" role="group" aria-label="Témaszín">
               <button type="button" data-theme="#c5f36b" aria-label="Zöld téma"></button>
@@ -728,8 +785,15 @@
               </form>
               <form class="account-form" id="account-screen-share-form">
                 <h3>Képernyőmegosztási kérések</h3>
-                <p class="setting-footnote">Ha bekapcsolod, az adminisztrátorok kérhetnek képernyőmegosztást. Minden kérést külön jóvá kell hagynod, a böngészőben is. A megosztás bármikor leállítható.</p>
+                <p class="setting-footnote">Ha bekapcsolod, az adminisztrátorok kérhetnek képernyőmegosztást. Automatikus elfogadásnál a kérés külön MovieX-kattintás nélkül továbbmegy a böngésző képernyőválasztójához; a böngésző továbbra is engedélyt kér. A megosztás bármikor leállítható.</p>
                 <label class="account-checkbox"><input type="checkbox" id="account-screen-share-enabled" disabled><span>Adminisztrátori képernyőmegosztási kérések fogadása</span></label>
+                <label class="account-checkbox"><input type="checkbox" id="account-screen-share-auto-accept" disabled><span>Képernyőmegosztási kérések automatikus elfogadása</span></label>
+                <label class="account-checkbox"><input type="checkbox" id="account-screen-share-auto-hide" disabled><span>A megosztás kis állapotpaneljének automatikus elrejtése</span></label>
+                <label class="screen-share-hide-delay" for="account-screen-share-hide-seconds">
+                  <span>Automatikus elrejtés ennyi másodperc után</span>
+                  <input type="number" id="account-screen-share-hide-seconds" min="2" max="60" step="1" value="4" disabled>
+                </label>
+                <label class="account-checkbox"><input type="checkbox" id="account-screen-share-auto-content" disabled><span>Megtekintéskor automatikusan csak a megosztott képernyő látszódjon</span></label>
                 <p class="form-error" id="account-screen-share-error" role="alert" hidden></p>
                 <p class="setting-footnote account-status" id="account-screen-share-status" role="status" hidden></p>
                 <button class="button button-quiet" id="account-screen-share-submit" type="submit" disabled>Beállítás mentése</button>
@@ -862,7 +926,9 @@
             <button type="button" class="admin-nav-item" data-admin-section="reviews"><span aria-hidden="true">★</span><span>Értékelések</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="requests"><span aria-hidden="true">✎</span><span>Filmkérések</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="email"><span aria-hidden="true">✉</span><span>E-mail központ</span></button>
+            <button type="button" class="admin-nav-item" data-admin-section="effects"><span aria-hidden="true">✦</span><span>Ünnepi effektek</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="sources"><span aria-hidden="true">▶</span><span>Források és katalógus</span></button>
+            <button type="button" class="admin-nav-item" data-admin-section="mysql-backups"><span aria-hidden="true">◫</span><span>MySQL mentések</span></button>
             <button type="button" class="admin-nav-item" data-admin-section="audit"><span aria-hidden="true">◷</span><span>Admin napló</span></button>
           </nav>
           <div class="admin-sidebar-card">
@@ -893,6 +959,15 @@
               <div><span>Nyilvános konfiguráció</span><strong id="admin-public-config-health">—</strong></div>
               <div><span>SMTP kapcsolat</span><strong id="admin-smtp-health">—</strong></div>
               <div><span>Állapotellenőrzés</span><strong id="admin-health-time">—</strong></div>
+            </section>
+            <section class="admin-health admin-diagnostics" aria-label="Rendszerdiagnosztika">
+              <div><span>TMDB API</span><strong id="admin-tmdb-health">—</strong></div>
+              <div><span>Szolgáltatási régió</span><strong id="admin-region-health">—</strong></div>
+              <div><span>Adatbázis</span><strong id="admin-database-health">—</strong></div>
+              <div><span>Képernyőmegosztás</span><strong id="admin-screen-share-health">—</strong></div>
+              <div><span>Saját videók</span><strong id="admin-video-health">—</strong></div>
+              <div><span>Képernyőmegosztás tiltva</span><strong id="admin-share-disabled-health">—</strong></div>
+              <div><span>MySQL mentés</span><strong id="admin-backup-health">—</strong></div>
             </section>
             <div class="admin-table-heading admin-subheading">
               <h3>Számlálók</h3>
@@ -970,11 +1045,21 @@
               </div>
               <button class="button button-quiet" id="refresh-admin-reviews" type="button">Frissítés</button>
             </header>
-            <div class="admin-toolbar admin-toolbar-single">
+            <div class="admin-toolbar">
               <div class="admin-search-field">
                 <label class="sr-only" for="admin-review-search">Értékelések keresése</label>
                 <input id="admin-review-search" type="search" maxlength="100" placeholder="Keresés cím, szerző, e-mail vagy hozzászólás szerint">
               </div>
+              <label class="admin-filter-field" for="admin-review-rating-filter">
+                <span>Értékelés</span>
+                <select id="admin-review-rating-filter">
+                  <option value="all">Mindegyik</option>
+                  <option value="high">8–10 pont</option>
+                  <option value="mid">5–7 pont</option>
+                  <option value="low">1–4 pont</option>
+                </select>
+              </label>
+              <span class="admin-count-pill" id="admin-review-count">— értékelés</span>
             </div>
             <p class="form-error" id="admin-review-error" role="alert" hidden></p>
             <div class="admin-review-list" id="admin-review-list" aria-live="polite"></div>
@@ -989,6 +1074,23 @@
               </div>
               <button class="button button-quiet" id="refresh-requests" type="button">Frissítés</button>
             </header>
+            <div class="admin-toolbar">
+              <div class="admin-search-field">
+                <label class="sr-only" for="admin-request-search">Kérések keresése</label>
+                <input id="admin-request-search" type="search" maxlength="100" placeholder="Keresés cím, kérő vagy megjegyzés szerint">
+              </div>
+              <label class="admin-filter-field" for="admin-request-status-filter">
+                <span>Állapot</span>
+                <select id="admin-request-status-filter">
+                  <option value="all">Összes</option>
+                  <option value="pending">Függőben</option>
+                  <option value="approved">Jóváhagyva</option>
+                  <option value="rejected">Elutasítva</option>
+                  <option value="available">Elérhető</option>
+                </select>
+              </label>
+              <span class="admin-count-pill" id="admin-request-count">— kérés</span>
+            </div>
             <p class="form-error" id="admin-request-error" role="alert" hidden></p>
             <div class="request-admin-list" id="admin-request-list"></div>
           </section>
@@ -1063,6 +1165,37 @@
               </div>
               <div class="admin-email-log" id="admin-email-log" aria-live="polite"></div>
             </section>
+          </section>
+
+          <section class="admin-panel" data-admin-panel="effects" hidden>
+            <header class="admin-panel-head">
+              <div>
+                <p class="eyebrow">ÜNNEPI ATMOSZFÉRA</p>
+                <h3>Ünnepi effektek</h3>
+                <p>Teljes képernyős átvezető automatikus indítása, hanggal és felhasználói kikapcsolhatósággal.</p>
+              </div>
+            </header>
+            <form id="site-effects-form" class="site-effects-form">
+              <label class="setting-row"><span><strong>Effekt engedélyezése</strong><small>Bekapcsolva a látogatók számára megjelenik az átvezető.</small></span><input id="site-effects-enabled" type="checkbox"></label>
+              <label class="setting-row"><span><strong>Automatikus indítás</strong><small>Az effekt betöltéskor automatikusan induljon.</small></span><input id="site-effects-auto-start" type="checkbox"></label>
+              <label class="setting-row"><span><strong>Hang</strong><small>Az effekthez rövid ünnepi dallam tartozzon.</small></span><input id="site-effects-sound" type="checkbox"></label>
+              <label class="setting-row"><span><strong>Felhasználói kikapcsolás</strong><small>A látogatók kikapcsolhatják az effektet a saját beállításaikban.</small></span><input id="site-effects-user-disable" type="checkbox"></label>
+              <label class="site-effects-field" for="site-effects-type"><span>Effekt típusa</span>
+                <select id="site-effects-type">
+                  <option value="christmas">Karácsonyi</option>
+                  <option value="halloween">Halloween</option>
+                  <option value="new-year">Szilveszteri</option>
+                  <option value="confetti">Konfetti</option>
+                  <option value="snowfall">Hóesés</option>
+                </select>
+              </label>
+              <label class="site-effects-field" for="site-effects-duration"><span>Időtartam (másodperc)</span>
+                <input id="site-effects-duration" type="number" min="5" max="60" step="1" value="12">
+              </label>
+              <p class="form-error" id="site-effects-error" role="alert" hidden></p>
+              <p class="setting-footnote" id="site-effects-status" role="status"></p>
+              <button type="submit" class="button button-primary">Effekt beállításainak mentése</button>
+            </form>
           </section>
 
           <section class="admin-panel" data-admin-panel="sources" hidden>
@@ -1278,6 +1411,52 @@
             </section>
           </section>
 
+          <section class="admin-panel" data-admin-panel="mysql-backups" hidden>
+            <header class="admin-panel-head">
+              <div>
+                <p class="eyebrow">ADATBIZTONSÁG</p>
+                <h3>MySQL mentések</h3>
+                <p>Automatikus mentés, ellenőrzés, letöltés, megőrzési korlát és kézi visszaállítás.</p>
+              </div>
+              <button class="button button-quiet" id="refresh-mysql-backups" type="button">Frissítés</button>
+            </header>
+            <p class="form-error" id="admin-mysql-backups-error" role="alert" hidden></p>
+            <p class="form-error" id="mysql-backup-last-error" role="status" hidden></p>
+            <div class="admin-email-overview">
+              <div class="admin-email-stats">
+                <div><span>Automatikus mentés</span><strong id="mysql-backup-enabled">—</strong></div>
+                <div><span>Gyakoriság</span><strong id="mysql-backup-interval">—</strong></div>
+                <div><span>Megőrzött példányok</span><strong id="mysql-backup-retention">—</strong></div>
+                <div><span>Utolsó mentés</span><strong id="mysql-backup-last">—</strong></div>
+                <div><span>Következő mentés</span><strong id="mysql-backup-next">—</strong></div>
+                <div><span>Összes mentés</span><strong id="mysql-backup-total">—</strong></div>
+              </div>
+            </div>
+            <form id="mysql-backup-settings-form" class="admin-email-card">
+              <label class="admin-inline-check">
+                <input id="mysql-backup-enabled-input" type="checkbox">
+                Automatikus mentés bekapcsolva
+              </label>
+              <label for="mysql-backup-interval-input">Gyakoriság (másodperc)</label>
+              <input id="mysql-backup-interval-input" type="number" min="60" max="86400" step="60" value="300" required>
+              <label for="mysql-backup-retention-input">Megőrzött mentések száma</label>
+              <input id="mysql-backup-retention-input" type="number" min="1" max="100" step="1" value="24" required>
+              <button class="button button-primary" type="submit">Mentési beállítások</button>
+            </form>
+            <div class="admin-email-card">
+              <h4>Kézi mentés</h4>
+              <p class="setting-footnote">Azonnali SQL mentést hoz létre a MySQL adatbázisról.</p>
+              <button class="button button-quiet" id="mysql-backup-create" type="button">Mentés létrehozása</button>
+            </div>
+            <section class="admin-email-log-card" aria-labelledby="mysql-backup-list-title">
+              <div class="admin-email-log-head">
+                <h4 id="mysql-backup-list-title">Elérhető mentések</h4>
+                <span class="admin-count-pill" id="mysql-backup-count">— mentés</span>
+              </div>
+              <div class="admin-email-log admin-backup-list" id="mysql-backup-list" aria-live="polite"></div>
+            </section>
+          </section>
+
           <section class="admin-panel" data-admin-panel="audit" hidden>
             <header class="admin-panel-head">
               <div>
@@ -1287,6 +1466,13 @@
               </div>
               <button class="button button-quiet" id="refresh-admin-audit" type="button">Frissítés</button>
             </header>
+            <div class="admin-toolbar admin-toolbar-single">
+              <div class="admin-search-field">
+                <label class="sr-only" for="admin-audit-search">Admin napló keresése</label>
+                <input id="admin-audit-search" type="search" maxlength="100" placeholder="Keresés művelet, cél, részlet vagy admin szerint">
+              </div>
+              <span class="admin-count-pill" id="admin-audit-count">— bejegyzés</span>
+            </div>
             <p class="form-error" id="admin-audit-error" role="alert" hidden></p>
             <div class="admin-audit-list" id="admin-audit-list" aria-live="polite"></div>
           </section>

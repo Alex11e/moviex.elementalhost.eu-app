@@ -8,6 +8,12 @@ const apiState = document.querySelector("#api-state");
 const dialog = document.querySelector("#details-dialog");
 const watchDialog = document.querySelector("#watch-dialog");
 const toast = document.querySelector("#toast");
+const watchlistFilter = document.querySelector("#watchlist-filter");
+const catalogTypeFilter = document.querySelector("#catalog-type-filter");
+const catalogRatingFilter = document.querySelector("#catalog-rating-filter");
+const catalogYearFilter = document.querySelector("#catalog-year-filter");
+const catalogSort = document.querySelector("#catalog-sort");
+const providerFilterSelect = document.querySelector("#provider-filter");
 const filmIndex = new Map();
 const guestSaved = new Map();
 let saved = new Map();
@@ -28,6 +34,7 @@ const settings = {
   searchAsYouType: true,
   reduceMotion: true,
   highContrast: false,
+  seasonalEffects: true,
   theme: "#c5f36b",
   favoriteGenres: [],
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")
@@ -66,6 +73,12 @@ let searchResults = null;
 let view = "discover";
 let genre = "all";
 let mood = "all";
+let providerFilter = "";
+let providerOptions = [];
+let providerResults = null;
+let providerLoading = false;
+let providerLoadMoreError = null;
+let providerSequence = 0;
 let pickerLastKey = "";
 let query = "";
 let loading = false;
@@ -191,6 +204,9 @@ function saveHistory() {
 
 function saveSettings() {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  window.dispatchEvent(new CustomEvent("moviex-effects-setting", {
+    detail: { enabled: settings.seasonalEffects !== false }
+  }));
   document.documentElement.style.setProperty("--accent", settings.highContrast ? "#fff000" : settings.theme);
   document.documentElement.style.setProperty("--accent-contrast",
     settings.highContrast || settings.theme === "#ff8bc7" || settings.theme === "#b79aff" ? "#000000" : "#1b2010");
@@ -322,6 +338,14 @@ function navigateToView(nextView) {
   trackActivity("page", `Nézet: ${nextView}`);
   const update = () => {
     view = nextView;
+    if (providerFilter && !["discover", "movies", "series"].includes(view)) {
+      providerFilter = "";
+      providerResults = null;
+      providerLoading = false;
+      providerLoadMoreError = null;
+      providerSequence++;
+      syncProviderSelect();
+    }
     query = "";
     searchInput.value = "";
     searchResults = null;
@@ -552,6 +576,8 @@ function getPublicApiCacheTtl(path) {
   if (path === "/home") return 30 * 1000;
   if (path === "/community/top") return 60 * 1000;
   if (path.startsWith("/catalog?")) return 60 * 1000;
+  if (path === "/providers") return 60 * 60 * 1000;
+  if (path.startsWith("/providers/")) return 5 * 60 * 1000;
   if (path.startsWith("/search?")) return 30 * 1000;
   if (path.startsWith("/artwork/")) return 10 * 60 * 1000;
   if (path.startsWith("/details/")) return 5 * 60 * 1000;
@@ -571,7 +597,25 @@ async function requestApi(path, options = {}) {
   }
   const inflight = (async () => {
     const response = await fetch(`${API_BASE}${path}`, { credentials: "same-origin", ...fetchOptions });
-    const body = await response.json();
+    const text = typeof response.text === "function" ? await response.text() : null;
+    let body;
+    if (text === null) {
+      body = await response.json();
+    } else try {
+      body = text ? JSON.parse(text) : {};
+    } catch {
+      const preview = text.trimStart().slice(0, 40);
+      const error = new Error(
+        response.status === 404
+          ? "A kéréshez tartozó API-végpont nem található."
+          : preview.startsWith("<")
+            ? "A kiszolgáló HTML-oldalt adott vissza az API-válasz helyett."
+            : "A kiszolgáló érvénytelen választ adott."
+      );
+      error.code = "invalid_json_response";
+      error.status = response.status;
+      throw error;
+    }
     if (!response.ok) {
       const error = new Error(body.message || "Nem sikerült betölteni az adatokat.");
       error.code = body.code || "api_error";
@@ -587,24 +631,56 @@ async function requestApi(path, options = {}) {
   }
 }
 
+function isProviderBrowseActive() {
+  return Boolean(providerFilter) && !query && ["discover", "movies", "series"].includes(view);
+}
+
+function getProviderName(providerId = providerFilter) {
+  const match = providerOptions.find((provider) => String(provider.id) === String(providerId));
+  return match?.name || `Szolgáltatás #${providerId}`;
+}
+
+function syncProviderSelect() {
+  if (!providerFilterSelect) return;
+  if (providerFilter &&
+      ![...providerFilterSelect.options].some((option) => option.value === providerFilter)) {
+    const option = document.createElement("option");
+    option.value = providerFilter;
+    option.textContent = getProviderName(providerFilter);
+    providerFilterSelect.append(option);
+  }
+  providerFilterSelect.value = providerFilter;
+}
+
 function getVisibleFilms() {
-  let items = view === "saved"
-    ? [...saved.values()]
-    : view === "history"
-      ? historyItems
-    : query
-      ? searchResults || []
-      : view === "movies"
-          ? uniqueFilms([
-            ...(browseResultPages.movie.get(browsePages.movie) || homeData.movies),
-            ...(browsePages.movie === 1 ? homeData.added.filter((film) => film.mediaType === "movie") : [])
-          ])
-        : view === "series"
+  const providerActive = isProviderBrowseActive();
+  let items;
+  if (providerActive) {
+    const results = providerResults?.providerId === Number(providerFilter) ? providerResults.results : [];
+    items = view === "movies"
+      ? results.filter((film) => film.mediaType === "movie")
+      : view === "series"
+        ? results.filter((film) => film.mediaType === "tv")
+        : results;
+  } else {
+    items = view === "saved"
+      ? [...saved.values()]
+      : view === "history"
+        ? historyItems
+      : query
+        ? searchResults || []
+        : view === "movies"
             ? uniqueFilms([
-              ...(browseResultPages.tv.get(browsePages.tv) || homeData.series),
-              ...(browsePages.tv === 1 ? homeData.added.filter((film) => film.mediaType === "tv") : [])
+              ...(browseResultPages.movie.get(browsePages.movie) || homeData.movies),
+              ...(browsePages.movie === 1 ? homeData.added.filter((film) => film.mediaType === "movie") : [])
             ])
-          : allHomeFilms();
+          : view === "series"
+              ? uniqueFilms([
+                ...(browseResultPages.tv.get(browsePages.tv) || homeData.series),
+                ...(browsePages.tv === 1 ? homeData.added.filter((film) => film.mediaType === "tv") : [])
+              ])
+            : allHomeFilms();
+  }
 
   if (view !== "saved") {
     items = items.filter((item) => genre === "all" || item.genres.includes(genre));
@@ -615,22 +691,22 @@ function getVisibleFilms() {
   if (mood !== "all") {
     items = items.filter((item) => window.moviexRecommendations?.matchesMood(item, mood) ?? true);
   }
-  const statusFilter = document.querySelector("#watchlist-filter").value;
+  const statusFilter = watchlistFilter?.value || "all";
   if (view === "saved" && statusFilter !== "all") {
     items = items.filter((item) => (item.listStatus || "want-to-watch") === statusFilter);
   }
-  const typeFilter = document.querySelector("#catalog-type-filter").value;
+  const typeFilter = catalogTypeFilter?.value || "all";
   if (typeFilter !== "all") items = items.filter((item) => item.mediaType === typeFilter);
-  const minimumRating = Number(document.querySelector("#catalog-rating-filter").value);
+  const minimumRating = Number(catalogRatingFilter?.value || 0);
   if (minimumRating > 0) {
     items = items.filter((item) => (Number.parseFloat(item.rating) || 0) >= minimumRating);
   }
-  const yearFilter = document.querySelector("#catalog-year-filter").value;
+  const yearFilter = catalogYearFilter?.value || "all";
   if (yearFilter !== "all") {
     items = items.filter((item) => window.moviexCatalogFilter.matchesYear(item.year, yearFilter));
   }
   items = [...items];
-  const sortBy = document.querySelector("#catalog-sort").value;
+  const sortBy = catalogSort?.value || "recent";
   if (sortBy === "match") {
     const preferences = getUserGenrePreferences();
     items.sort((a, b) =>
@@ -647,20 +723,23 @@ function getVisibleFilms() {
 }
 
 function hasActiveFilterState() {
-  return Boolean(query) || genre !== "all" || mood !== "all" || view !== "discover" ||
-    document.querySelector("#catalog-type-filter").value !== "all" ||
-    Number(document.querySelector("#catalog-rating-filter").value) > 0 ||
-    document.querySelector("#catalog-year-filter").value !== "all" ||
-    document.querySelector("#catalog-sort").value !== "recent";
+  return Boolean(query) || genre !== "all" || mood !== "all" || Boolean(providerFilter) ||
+    view !== "discover" ||
+    (catalogTypeFilter?.value || "all") !== "all" ||
+    Number(catalogRatingFilter?.value || 0) > 0 ||
+    (catalogYearFilter?.value || "all") !== "all" ||
+    (catalogSort?.value || "recent") !== "recent";
 }
 
 function getActiveFilterEntries() {
   const entries = [];
   if (query) entries.push({ id: "query", label: `Keresés: „${query}”` });
+  if (providerFilter) {
+    entries.push({ id: "provider", label: `Szolgáltatás: ${getProviderName(providerFilter)}` });
+  }
   if (genre !== "all") entries.push({ id: "genre", label: `Műfaj: ${genre}` });
   if (mood !== "all") entries.push({ id: "mood", label: `Hangulat: ${getMoodLabel(mood)}` });
   if (view === "saved") {
-    const watchlistFilter = document.querySelector("#watchlist-filter");
     if (watchlistFilter && watchlistFilter.value !== "all") {
       entries.push({
         id: "watchlist",
@@ -668,29 +747,25 @@ function getActiveFilterEntries() {
       });
     }
   }
-  const typeFilter = document.querySelector("#catalog-type-filter");
-  if (typeFilter && typeFilter.value !== "all") {
+  if (catalogTypeFilter && catalogTypeFilter.value !== "all") {
     entries.push({
       id: "type",
-      label: `Típus: ${typeFilter.selectedOptions[0]?.textContent || typeFilter.value}`
+      label: `Típus: ${catalogTypeFilter.selectedOptions[0]?.textContent || catalogTypeFilter.value}`
     });
   }
-  const ratingFilter = document.querySelector("#catalog-rating-filter");
-  if (ratingFilter && Number(ratingFilter.value) > 0) {
-    entries.push({ id: "rating", label: `Min. értékelés: ${ratingFilter.value} pont` });
+  if (catalogRatingFilter && Number(catalogRatingFilter.value) > 0) {
+    entries.push({ id: "rating", label: `Min. értékelés: ${catalogRatingFilter.value} pont` });
   }
-  const yearFilter = document.querySelector("#catalog-year-filter");
-  if (yearFilter && yearFilter.value !== "all") {
+  if (catalogYearFilter && catalogYearFilter.value !== "all") {
     entries.push({
       id: "year",
-      label: `Év: ${yearFilter.selectedOptions[0]?.textContent || yearFilter.value}`
+      label: `Év: ${catalogYearFilter.selectedOptions[0]?.textContent || catalogYearFilter.value}`
     });
   }
-  const sortFilter = document.querySelector("#catalog-sort");
-  if (sortFilter && sortFilter.value !== "recent") {
+  if (catalogSort && catalogSort.value !== "recent") {
     entries.push({
       id: "sort",
-      label: `Rendezés: ${sortFilter.selectedOptions[0]?.textContent || sortFilter.value}`
+      label: `Rendezés: ${catalogSort.selectedOptions[0]?.textContent || catalogSort.value}`
     });
   }
   return entries;
@@ -724,20 +799,27 @@ function clearSingleFilter(filterId) {
     loadMoreError = null;
     clearTimeout(searchTimer);
     if (searchRecent) searchRecent.hidden = true;
+  } else if (filterId === "provider") {
+    providerFilter = "";
+    providerResults = null;
+    providerLoading = false;
+    providerLoadMoreError = null;
+    providerSequence++;
+    syncProviderSelect();
   } else if (filterId === "genre") {
     genre = "all";
   } else if (filterId === "mood") {
     mood = "all";
   } else if (filterId === "watchlist") {
-    document.querySelector("#watchlist-filter").value = "all";
+    watchlistFilter.value = "all";
   } else if (filterId === "type") {
-    document.querySelector("#catalog-type-filter").value = "all";
+    catalogTypeFilter.value = "all";
   } else if (filterId === "rating") {
-    document.querySelector("#catalog-rating-filter").value = "0";
+    catalogRatingFilter.value = "0";
   } else if (filterId === "year") {
-    document.querySelector("#catalog-year-filter").value = "all";
+    catalogYearFilter.value = "all";
   } else if (filterId === "sort") {
-    document.querySelector("#catalog-sort").value = "recent";
+    catalogSort.value = "recent";
   } else {
     return;
   }
@@ -752,14 +834,20 @@ function clearSingleFilter(filterId) {
 function resetFiltersAndSearch({ focusSearch = false } = {}) {
   genre = "all";
   mood = "all";
+  providerFilter = "";
+  providerResults = null;
+  providerLoading = false;
+  providerLoadMoreError = null;
+  providerSequence++;
+  syncProviderSelect();
   query = "";
   view = "discover";
   searchInput.value = "";
-  document.querySelector("#watchlist-filter").value = "all";
-  document.querySelector("#catalog-type-filter").value = "all";
-  document.querySelector("#catalog-rating-filter").value = "0";
-  document.querySelector("#catalog-sort").value = "recent";
-  document.querySelector("#catalog-year-filter").value = "all";
+  watchlistFilter.value = "all";
+  catalogTypeFilter.value = "all";
+  catalogRatingFilter.value = "0";
+  catalogSort.value = "recent";
+  catalogYearFilter.value = "all";
   searchResults = null;
   searchPage = 1;
   searchTotalPages = 1;
@@ -810,12 +898,13 @@ function captureCurrentFilters() {
     view,
     genre,
     mood,
+    provider: providerFilter,
     query: query.slice(0, 100),
-    watchlist: document.querySelector("#watchlist-filter")?.value || "all",
-    type: document.querySelector("#catalog-type-filter")?.value || "all",
-    rating: document.querySelector("#catalog-rating-filter")?.value || "0",
-    year: document.querySelector("#catalog-year-filter")?.value || "all",
-    sort: document.querySelector("#catalog-sort")?.value || "recent"
+    watchlist: watchlistFilter?.value || "all",
+    type: catalogTypeFilter?.value || "all",
+    rating: catalogRatingFilter?.value || "0",
+    year: catalogYearFilter?.value || "all",
+    sort: catalogSort?.value || "recent"
   };
 }
 
@@ -826,12 +915,14 @@ function applyFilterState(filters = {}) {
   view = normalized.view || "discover";
   genre = normalized.genre || "all";
   mood = normalized.mood || "all";
+  providerFilter = normalized.provider || "";
+  providerLoadMoreError = null;
   query = typeof normalized.query === "string" ? normalized.query.slice(0, 100) : "";
   searchInput.value = query;
-  document.querySelector("#watchlist-filter").value = normalized.watchlist || "all";
-  document.querySelector("#catalog-type-filter").value = normalized.type || "all";
-  document.querySelector("#catalog-rating-filter").value = String(normalized.rating || "0");
-  const yearSelect = document.querySelector("#catalog-year-filter");
+  watchlistFilter.value = normalized.watchlist || "all";
+  catalogTypeFilter.value = normalized.type || "all";
+  catalogRatingFilter.value = String(normalized.rating || "0");
+  const yearSelect = catalogYearFilter;
   const yearValue = String(normalized.year || "all");
   if (yearValue !== "all" && ![...yearSelect.options].some((option) => option.value === yearValue)) {
     const option = document.createElement("option");
@@ -840,7 +931,23 @@ function applyFilterState(filters = {}) {
     yearSelect.append(option);
   }
   yearSelect.value = yearValue;
-  document.querySelector("#catalog-sort").value = normalized.sort || "recent";
+  catalogSort.value = normalized.sort || "recent";
+  if (providerFilter && (query || !["discover", "movies", "series"].includes(view))) {
+    providerFilter = "";
+    providerResults = null;
+    providerLoading = false;
+    providerLoadMoreError = null;
+    providerSequence++;
+  }
+  syncProviderSelect();
+  if (providerFilter) {
+    providerResults = null;
+    void loadProviderTitles(false);
+  } else {
+    providerSequence++;
+    providerResults = null;
+    providerLoading = false;
+  }
 }
 
 function copyFilterLink() {
@@ -917,6 +1024,108 @@ function renderFilterPresets() {
       <button type="button" class="filter-preset-remove" data-delete-preset="${escapeHtml(preset.id)}" aria-label="${escapeHtml(preset.name)} szűrő törlése">×</button>
     </span>`).join("")
   }<button type="button" class="filter-preset-clear" data-clear-presets>Összes törlése</button>`;
+}
+
+function renderProviderOptions() {
+  if (!providerFilterSelect) return;
+  const current = providerFilter;
+  providerFilterSelect.replaceChildren();
+  const defaultOption = document.createElement("option");
+  defaultOption.value = "";
+  defaultOption.textContent = "Minden szolgáltatás";
+  providerFilterSelect.append(defaultOption);
+  for (const provider of providerOptions) {
+    if (!provider || !Number.isSafeInteger(Number(provider.id)) || typeof provider.name !== "string") continue;
+    const option = document.createElement("option");
+    option.value = String(provider.id);
+    option.textContent = provider.name.trim();
+    providerFilterSelect.append(option);
+  }
+  providerFilter = current;
+  syncProviderSelect();
+  if (homeLoaded) render();
+}
+
+async function loadProviderOptions() {
+  try {
+    const result = await requestApi("/providers");
+    providerOptions = Array.isArray(result.providers)
+      ? result.providers.filter((provider) => provider && Number.isSafeInteger(Number(provider.id)) &&
+        typeof provider.name === "string" && provider.name.trim())
+      : [];
+    renderProviderOptions();
+    if (providerFilter && !providerResults && !providerLoading && homeLoaded) {
+      void loadProviderTitles(false);
+    }
+  } catch (error) {
+    console.warn("A szolgáltatások listája nem tölthető be:", error.message);
+  }
+}
+
+async function loadProviderTitles(append = false) {
+  const providerId = providerFilter;
+  if (!providerId) {
+    providerResults = null;
+    providerLoading = false;
+    providerLoadMoreError = null;
+    providerSequence++;
+    render();
+    return;
+  }
+  if (providerLoading && append) return;
+  const sameProvider = providerResults?.providerId === Number(providerId);
+  const page = append && sameProvider ? providerResults.page + 1 : 1;
+  if (append && sameProvider && page > providerResults.totalPages) return;
+  const sequence = ++providerSequence;
+  providerLoading = true;
+  providerLoadMoreError = null;
+  render();
+  try {
+    const result = await requestApi(`/providers/${encodeURIComponent(providerId)}/titles?page=${page}`);
+    if (sequence !== providerSequence || String(providerFilter) !== String(providerId)) return;
+    const incoming = Array.isArray(result.results) ? result.results : [];
+    rememberFilms(incoming);
+    providerResults = {
+      providerId: Number(providerId),
+      results: append && providerResults?.providerId === Number(providerId)
+        ? uniqueFilms([...providerResults.results, ...incoming])
+        : incoming,
+      page: Number(result.page) || page,
+      totalPages: Math.max(1, Number(result.totalPages) || 1),
+      totalResults: Math.max(0, Number(result.totalResults) || 0)
+    };
+  } catch (error) {
+    if (sequence === providerSequence) providerLoadMoreError = error.message;
+  } finally {
+    if (sequence === providerSequence) {
+      providerLoading = false;
+      render();
+    }
+  }
+}
+
+function renderProviderBrowseInfo() {
+  const container = document.querySelector("#provider-browse-info");
+  if (!container) return;
+  if (!isProviderBrowseActive()) {
+    container.hidden = true;
+    container.replaceChildren();
+    return;
+  }
+  const provider = providerOptions.find((item) => String(item.id) === String(providerFilter));
+  const results = providerResults?.providerId === Number(providerFilter) ? providerResults : null;
+  const logo = posterUrl(provider?.logoPath || "", "w92");
+  const summary = results
+    ? `${results.results.length} betöltött cím · ${results.totalResults} találat`
+    : providerLoading ? "Válogatás betöltése…" : "Nincs betöltött találat.";
+  const hasMore = results && results.page < results.totalPages;
+  container.hidden = false;
+  container.innerHTML = `${logo ? `<img src="${escapeHtml(logo)}" alt="">` : ""}
+    <span><strong>${escapeHtml(getProviderName(providerFilter))}</strong> · ${escapeHtml(summary)}</span>
+    ${providerLoadMoreError ? `<span class="catalog-more-error" role="alert">${escapeHtml(providerLoadMoreError)}</span>` : ""}
+    ${hasMore ? `<button type="button" class="button button-quiet" data-provider-more${providerLoading ? " disabled" : ""}>${providerLoading ? "Betöltés…" : "Továbbiak"}</button>` : ""}`;
+  const moreButton = container.querySelector("[data-provider-more]");
+  if (moreButton) moreButton.addEventListener("click", () => void loadProviderTitles(true));
 }
 
 function openFilterPresetDialog() {
@@ -1188,8 +1397,15 @@ function renderDialogProviders(providers) {
     chips.className = "provider-chips";
     for (const provider of items) {
       if (!provider || typeof provider.name !== "string" || !provider.name.trim()) continue;
-      const chip = document.createElement("span");
+      const providerId = Number(provider.id);
+      const canBrowseProvider = Number.isSafeInteger(providerId) && providerId > 0;
+      const chip = document.createElement(canBrowseProvider ? "button" : "span");
       chip.className = "provider-chip";
+      if (canBrowseProvider) {
+        chip.type = "button";
+        chip.dataset.providerLink = String(providerId);
+        chip.title = `Filmek és sorozatok a(z) ${provider.name.trim()} szolgáltatásnál`;
+      }
       const logo = posterUrl(provider.logoPath, "w92");
       if (logo) {
         const image = document.createElement("img");
@@ -1549,14 +1765,16 @@ function render() {
   const visibleFilms = getVisibleFilms();
   rememberFilms(visibleFilms);
   const hasFilters = hasActiveFilterState();
+  const providerActive = isProviderBrowseActive();
   let groups = hasFilters
     ? (visibleFilms.length ? [{
       title: view === "saved" ? "Saját listám"
         : query ? `Találatok erre: „${query}”`
-          : (genre !== "all" || mood !== "all")
-            ? [genre !== "all" ? genre : null, mood !== "all" ? getMoodLabel(mood) : null].filter(Boolean).join(" · ")
-            : view === "movies" ? "Filmek"
-              : view === "series" ? "Sorozatok" : "Felfedezés",
+          : providerActive ? `Szolgáltatás: ${getProviderName(providerFilter)}`
+            : (genre !== "all" || mood !== "all")
+              ? [genre !== "all" ? genre : null, mood !== "all" ? getMoodLabel(mood) : null].filter(Boolean).join(" · ")
+              : view === "movies" ? "Filmek"
+                : view === "series" ? "Sorozatok" : "Felfedezés",
       items: visibleFilms
     }] : [])
     : sections.map((section) => {
@@ -1622,7 +1840,7 @@ function render() {
   const currentPage = searchMode ? searchPage : browsePages[catalogType];
   const totalPages = searchMode ? searchTotalPages : browseTotalPages[catalogType];
   const totalResults = searchMode ? searchTotalResults : browseTotalResults[catalogType];
-  const isCatalogView = !searchMode && (view === "movies" || view === "series");
+  const isCatalogView = !searchMode && !providerActive && (view === "movies" || view === "series");
   const moreMarkup = isCatalogView
     ? catalogPaginationMarkup(catalogType)
     : searchMode && (currentPage < totalPages || loadingMore || loadMoreError)
@@ -1640,7 +1858,18 @@ function render() {
   observeMissingArtwork();
   observeCatalogAnimations();
   catalog.hidden = loading || (apiUnavailable && !allHomeFilms().length) || groups.length === 0;
-  emptyState.hidden = loading || apiUnavailable || groups.length !== 0;
+  emptyState.hidden = loading || providerLoading || apiUnavailable || groups.length !== 0;
+  if (providerActive && !providerLoading && !visibleFilms.length) {
+    document.querySelector("#empty-state h2").textContent = providerLoadMoreError
+      ? "A szolgáltató válogatása nem érhető el"
+      : "Ehhez a szolgáltatáshoz nincs találat";
+    document.querySelector("#empty-state p").textContent = providerLoadMoreError
+      ? providerLoadMoreError
+      : "Próbálj másik szolgáltatást vagy módosítsd a szűrőket.";
+  } else if (!query) {
+    document.querySelector("#empty-state h2").textContent = "Most nincs találat";
+    document.querySelector("#empty-state p").textContent = "Próbálj másik címet, műfajt vagy hangulatot keresni.";
+  }
   document.querySelector("#page-title").textContent = view === "saved" ? "A te filmes polcod"
     : view === "history" ? "Előzmények"
     : view === "movies" ? "Filmek" : view === "series" ? "Sorozatok" : "Mit néznél ma?";
@@ -1656,6 +1885,7 @@ function render() {
   document.querySelector("#clear-history").hidden = view !== "history" || historyItems.length === 0;
   renderActiveFilters();
   renderFilterPresets();
+  renderProviderBrowseInfo();
   renderSavedSummary();
   renderHero(homeData.trending[0] || homeData.movies[0] || null);
   renderDailyPick();
@@ -3151,6 +3381,7 @@ async function loadAdminPanel() {
     renderActivityUserFilter();
     renderAdminUsers();
     void refreshAdminHealth();
+    void refreshAdminDiagnostics();
     void loadAdminReviews();
     void loadAdminEmail();
     void loadAdminAudit();
@@ -3167,6 +3398,155 @@ let adminUsers = [];
 let adminReviews = [];
 let adminAuditEntries = [];
 let adminEmailState = null;
+
+function formatBackupBytes(bytes) {
+  const value = Number(bytes || 0);
+  if (value >= 1024 * 1024 * 1024) return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(2)} MB`;
+  if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+  return `${value} B`;
+}
+
+function formatBackupDate(value, withTime = true) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return withTime
+    ? date.toLocaleString("hu-HU", { dateStyle: "short", timeStyle: "short" })
+    : date.toLocaleDateString("hu-HU");
+}
+
+async function loadMysqlBackups() {
+  const errorElement = document.querySelector("#admin-mysql-backups-error");
+  const lastErrorElement = document.querySelector("#mysql-backup-last-error");
+  errorElement.hidden = true;
+  if (lastErrorElement) lastErrorElement.hidden = true;
+  try {
+    const result = await requestApi("/admin/mysql-backups");
+    const status = result.status;
+    document.querySelector("#mysql-backup-enabled").textContent = status.running ? "Mentés fut…" : (status.enabled ? "Be" : "Ki");
+    document.querySelector("#mysql-backup-interval").textContent = `${status.intervalSeconds} mp`;
+    document.querySelector("#mysql-backup-retention").textContent = String(status.retention);
+    document.querySelector("#mysql-backup-last").textContent = status.lastBackup
+      ? `${formatBackupDate(status.lastBackup.createdAt)} · ${formatBackupBytes(status.lastBackup.sizeBytes)}`
+      : "Még nincs";
+    document.querySelector("#mysql-backup-next").textContent = status.enabled
+      ? (status.nextRunAt ? formatBackupDate(status.nextRunAt) : "Ütemezve")
+      : "Kikapcsolva";
+    const summary = result.summary || {
+      count: result.backups.length,
+      totalBytes: result.backups.reduce((sum, backup) => sum + Number(backup.sizeBytes || 0), 0)
+    };
+    document.querySelector("#mysql-backup-total").textContent =
+      `${summary.count} db · ${formatBackupBytes(summary.totalBytes)}`;
+    document.querySelector("#mysql-backup-count").textContent = `${summary.count} mentés`;
+    document.querySelector("#mysql-backup-enabled-input").checked = status.enabled;
+    document.querySelector("#mysql-backup-interval-input").value = String(status.intervalSeconds);
+    document.querySelector("#mysql-backup-retention-input").value = String(status.retention);
+    const createButton = document.querySelector("#mysql-backup-create");
+    if (createButton) {
+      createButton.disabled = Boolean(status.running);
+      createButton.textContent = status.running ? "Mentés készül…" : "Mentés létrehozása";
+    }
+    if (lastErrorElement && status.lastError) {
+      lastErrorElement.textContent = `Legutóbbi mentési hiba: ${status.lastError}`;
+      lastErrorElement.hidden = false;
+    }
+    const list = document.querySelector("#mysql-backup-list");
+    list.replaceChildren();
+    if (!result.backups.length) {
+      list.textContent = "Még nincs elérhető mentés.";
+      return;
+    }
+    for (const backup of result.backups) {
+      const row = document.createElement("div");
+      row.className = "admin-email-log-row admin-backup-row";
+      const details = document.createElement("div");
+      details.className = "admin-backup-details";
+      const title = document.createElement("strong");
+      title.textContent = backup.name;
+      const meta = document.createElement("span");
+      meta.textContent = `${formatBackupDate(backup.createdAt)} · ${formatBackupBytes(backup.sizeBytes)}`;
+      details.append(title, meta);
+      const actions = document.createElement("div");
+      actions.className = "admin-backup-actions";
+      const download = document.createElement("a");
+      download.className = "button button-quiet";
+      download.href = `${API_BASE}/admin/mysql-backups/${encodeURIComponent(backup.name)}/download`;
+      download.textContent = "Letöltés";
+      download.setAttribute("download", backup.name);
+      const verify = document.createElement("button");
+      verify.type = "button";
+      verify.className = "button button-quiet";
+      verify.textContent = "Ellenőrzés";
+      verify.addEventListener("click", async () => {
+        verify.disabled = true;
+        verify.textContent = "Ellenőrzés…";
+        try {
+          const verification = await requestApi("/admin/mysql-backups/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: backup.name })
+          });
+          const result = verification.result;
+          showToast(result.valid
+            ? `A mentés ellenőrzése sikeres (${formatBackupBytes(result.sizeBytes)}).`
+            : `A mentés hibás vagy hiányos: fejléc ${result.hasHeader ? "OK" : "hiányzik"}, lezárás ${result.hasFooter ? "OK" : "hiányzik"}.`);
+        } catch (error) {
+          showToast(`Az ellenőrzés nem sikerült: ${error.message}`);
+        } finally {
+          verify.disabled = false;
+          verify.textContent = "Ellenőrzés";
+        }
+      });
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.className = "button button-quiet";
+      restore.textContent = "Visszaállítás";
+      restore.addEventListener("click", async () => {
+        const confirmation = window.prompt(`A „${backup.name}” mentés visszaállítása felülírja az aktuális MySQL adatokat. Írd be: VISSZAÁLLÍTÁS`);
+        if (confirmation !== "VISSZAÁLLÍTÁS") return;
+        restore.disabled = true;
+        try {
+          await requestApi("/admin/mysql-backups/restore", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: backup.name, confirm: confirmation })
+          });
+          showToast("A MySQL adatbázis visszaállítása elkészült.");
+          await loadMysqlBackups();
+        } catch (error) {
+          showToast(`A visszaállítás nem sikerült: ${error.message}`);
+        } finally {
+          restore.disabled = false;
+        }
+      });
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "button button-quiet admin-danger";
+      remove.textContent = "Törlés";
+      remove.addEventListener("click", async () => {
+        const confirmed = window.confirm(`Biztosan törlöd a(z) „${backup.name}” mentési fájlt?`);
+        if (!confirmed) return;
+        remove.disabled = true;
+        try {
+          await requestApi(`/admin/mysql-backups/${encodeURIComponent(backup.name)}`, { method: "DELETE" });
+          showToast("A mentési fájl törölve.");
+          await loadMysqlBackups();
+        } catch (error) {
+          showToast(`A mentés törlése nem sikerült: ${error.message}`);
+        } finally {
+          remove.disabled = false;
+        }
+      });
+      actions.append(download, verify, restore, remove);
+      row.append(details, actions);
+      list.append(row);
+    }
+  } catch (error) {
+    errorElement.textContent = `A MySQL mentések betöltése nem sikerült: ${error.message}`;
+    errorElement.hidden = false;
+  }
+}
 
 async function refreshAdminHealth() {
   const apiHealth = document.querySelector("#admin-api-health");
@@ -3201,13 +3581,42 @@ async function refreshAdminHealth() {
   }
 }
 
+async function refreshAdminDiagnostics() {
+  const setText = (selector, text) => {
+    const element = document.querySelector(selector);
+    if (element) element.textContent = text;
+  };
+  try {
+    const diagnostics = await requestApi("/admin/diagnostics");
+    setText("#admin-tmdb-health", diagnostics.tmdbConfigured ? "Beállítva" : "Hiányzik");
+    setText("#admin-region-health", diagnostics.watchRegion || "—");
+    setText("#admin-database-health", String(diagnostics.database || "—").toUpperCase());
+    const shareCalls = Number(diagnostics.screenShare?.calls || 0);
+    setText("#admin-screen-share-health",
+      `${diagnostics.screenShare?.active ?? 0} aktív · ${diagnostics.screenShare?.pending ?? 0} várakozik` +
+      (shareCalls ? ` · ${shareCalls} hívás` : ""));
+    setText("#admin-video-health",
+      `${diagnostics.uploadedVideos ?? 0} feltöltés · ${diagnostics.folderVideos ?? 0} mappa`);
+    setText("#admin-share-disabled-health", `${diagnostics.screenShare?.disabledUsers ?? 0} felhasználó`);
+    const backup = diagnostics.mysqlBackup;
+    setText("#admin-backup-health", !backup?.available
+      ? "Csak MySQL"
+      : `${backup.enabled ? "Be" : "Ki"}${backup.backupCount ? ` · ${backup.backupCount} db` : " · nincs mentés"}${backup.running ? " · fut" : ""}`);
+  } catch {
+    ["#admin-tmdb-health", "#admin-region-health", "#admin-database-health",
+      "#admin-screen-share-health", "#admin-video-health", "#admin-share-disabled-health",
+      "#admin-backup-health"]
+      .forEach((selector) => setText(selector, "Hiba"));
+  }
+}
+
 document.querySelector("#refresh-admin-overview")?.addEventListener("click", async (event) => {
   const button = event.currentTarget;
   button.disabled = true;
   const originalText = button.textContent;
   button.textContent = "Frissítés…";
   try {
-    await Promise.all([refreshAdminHealth(), loadAdminEmail(), loadAdminAudit()]);
+    await Promise.all([refreshAdminHealth(), refreshAdminDiagnostics(), loadAdminEmail(), loadAdminAudit()]);
     showToast("Admin áttekintés frissítve.");
   } finally {
     button.disabled = false;
@@ -3226,6 +3635,7 @@ function syncAdminOverviewTimer() {
     adminOverviewTimer = setInterval(() => {
       if (!document.hidden) {
         void refreshAdminHealth();
+        void refreshAdminDiagnostics();
         if (!activityBrowsingHistory && !document.querySelector('[data-admin-panel="activity"]').hidden) void loadAdminActivity();
       }
     }, 30000);
@@ -3317,16 +3727,26 @@ function renderAdminReviews() {
   const list = document.querySelector("#admin-review-list");
   if (!list) return;
   const query = (document.querySelector("#admin-review-search")?.value || "").trim().toLocaleLowerCase("hu");
-  const filtered = adminReviews.filter((review) =>
-    `${review.title} ${review.author} ${review.email} ${review.comment || ""} ${review.mediaType}`
-      .toLocaleLowerCase("hu").includes(query));
+  const ratingFilter = document.querySelector("#admin-review-rating-filter")?.value || "all";
+  const filtered = adminReviews.filter((review) => {
+    const rating = Number(review.rating || 0);
+    const ratingMatch = ratingFilter === "all" ||
+      (ratingFilter === "high" && rating >= 8) ||
+      (ratingFilter === "mid" && rating >= 5 && rating < 8) ||
+      (ratingFilter === "low" && rating < 5);
+    return ratingMatch &&
+      `${review.title} ${review.author} ${review.email} ${review.comment || ""} ${review.mediaType}`
+        .toLocaleLowerCase("hu").includes(query);
+  });
+  const count = document.querySelector("#admin-review-count");
+  if (count) count.textContent = `${filtered.length} / ${adminReviews.length} értékelés`;
   list.replaceChildren();
   if (!adminReviews.length) {
     list.textContent = "Még nincs közösségi értékelés.";
     return;
   }
   if (!filtered.length) {
-    list.textContent = "Nincs a keresésnek megfelelő értékelés.";
+    list.textContent = "Nincs a keresésnek vagy szűrésnek megfelelő értékelés.";
     return;
   }
   for (const review of filtered) {
@@ -3469,7 +3889,15 @@ const ADMIN_AUDIT_LABELS = {
   "user.password_reset_email": "Jelszó-visszaállító e-mail",
   "review.delete": "Értékelés törölve",
   "email.test": "Teszt e-mail",
-  "email.broadcast": "Hírlevél kiküldve"
+  "email.broadcast": "Hírlevél kiküldve",
+  "mysql_backup.settings": "Mentés beállításai",
+  "mysql_backup.create": "MySQL mentés készült",
+  "mysql_backup.restore": "MySQL visszaállítás",
+  "mysql_backup.delete": "MySQL mentés törölve",
+  "mysql_backup.verify": "MySQL mentés ellenőrzése",
+  "mysql_backup.download": "MySQL mentés letöltve",
+  "catalog.auto_merge": "Automatikus összevonás",
+  "catalog.auto_merge_cancelled": "Összevonás megszakítva"
 };
 
 async function loadAdminAudit() {
@@ -3487,6 +3915,18 @@ async function loadAdminAudit() {
 }
 
 function renderAdminAudit() {
+  const query = (document.querySelector("#admin-audit-search")?.value || "").trim().toLocaleLowerCase("hu");
+  const filteredEntries = query
+    ? adminAuditEntries.filter((entry) =>
+        `${ADMIN_AUDIT_LABELS[entry.action] || entry.action} ${entry.action} ${entry.target || ""} ${entry.details || ""} ${entry.actorEmail || ""}`
+          .toLocaleLowerCase("hu").includes(query))
+    : adminAuditEntries;
+  const auditCount = document.querySelector("#admin-audit-count");
+  if (auditCount) {
+    auditCount.textContent = query
+      ? `${filteredEntries.length} / ${adminAuditEntries.length} bejegyzés`
+      : `${adminAuditEntries.length} bejegyzés`;
+  }
   const renderInto = (container, entries, emptyMessage) => {
     if (!container) return;
     container.replaceChildren();
@@ -3518,7 +3958,9 @@ function renderAdminAudit() {
       container.append(item);
     }
   };
-  renderInto(document.querySelector("#admin-audit-list"), adminAuditEntries, "Még nincs adminisztrátori művelet.");
+  renderInto(document.querySelector("#admin-audit-list"), filteredEntries, query
+    ? "Nincs a keresésnek megfelelő adminisztrátori művelet."
+    : "Még nincs adminisztrátori művelet.");
   renderInto(document.querySelector("#admin-recent-audit"), adminAuditEntries.slice(0, 5), "Még nincs adminisztrátori művelet.");
 }
 
@@ -3953,6 +4395,49 @@ async function autoMergeCatalogDuplicates() {
   }
 }
 
+let adminRequests = [];
+
+function renderAdminRequests() {
+  const list = document.querySelector("#admin-request-list");
+  if (!list) return;
+  const query = (document.querySelector("#admin-request-search")?.value || "").trim().toLocaleLowerCase("hu");
+  const statusFilter = document.querySelector("#admin-request-status-filter")?.value || "all";
+  const filtered = adminRequests.filter((item) => {
+    const statusMatch = statusFilter === "all" || item.status === statusFilter;
+    return statusMatch &&
+      `${item.title} ${item.requesterEmail} ${item.note || ""} ${item.mediaType}`
+        .toLocaleLowerCase("hu").includes(query);
+  });
+  const count = document.querySelector("#admin-request-count");
+  if (count) count.textContent = `${filtered.length} / ${adminRequests.length} kérés`;
+  list.replaceChildren();
+  if (!adminRequests.length) {
+    list.textContent = "Még nincs beérkezett kérés.";
+    return;
+  }
+  if (!filtered.length) {
+    list.textContent = "Nincs a keresésnek vagy szűrésnek megfelelő kérés.";
+    return;
+  }
+  list.innerHTML = filtered.map((item) => {
+    const created = new Date(item.createdAt);
+    const date = Number.isNaN(created.getTime()) ? "—" : created.toLocaleDateString("hu-HU");
+    const mediaType = item.mediaType === "tv" ? "Sorozat" : "Film";
+    return `<article class="request-admin-card">
+      <div class="request-admin-heading">
+        <div><span class="request-admin-title">${escapeHtml(item.title)}</span>
+          <p>${mediaType} · ${escapeHtml(item.requesterEmail)} · ${escapeHtml(date)}</p></div>
+        <select data-request-status="${escapeHtml(item.id)}" data-current-status="${escapeHtml(item.status)}"
+          aria-label="${escapeHtml(item.title)} kérés állapota">
+          ${Object.entries(requestStatusLabels).map(([status, label]) =>
+            `<option value="${status}"${item.status === status ? " selected" : ""}>${label}</option>`).join("")}
+        </select>
+      </div>
+      ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ""}
+    </article>`;
+  }).join("");
+}
+
 async function loadAdminRequests() {
   const errorElement = document.querySelector("#admin-request-error");
   const list = document.querySelector("#admin-request-list");
@@ -3960,27 +4445,8 @@ async function loadAdminRequests() {
   list.replaceChildren();
   try {
     const result = await requestApi("/admin/requests");
-    if (!result.requests.length) {
-      list.textContent = "Még nincs beérkezett kérés.";
-      return;
-    }
-    list.innerHTML = result.requests.map((item) => {
-      const created = new Date(item.createdAt);
-      const date = Number.isNaN(created.getTime()) ? "—" : created.toLocaleDateString("hu-HU");
-      const mediaType = item.mediaType === "tv" ? "Sorozat" : "Film";
-      return `<article class="request-admin-card">
-        <div class="request-admin-heading">
-          <div><span class="request-admin-title">${escapeHtml(item.title)}</span>
-            <p>${mediaType} · ${escapeHtml(item.requesterEmail)} · ${escapeHtml(date)}</p></div>
-          <select data-request-status="${escapeHtml(item.id)}" data-current-status="${escapeHtml(item.status)}"
-            aria-label="${escapeHtml(item.title)} kérés állapota">
-            ${Object.entries(requestStatusLabels).map(([status, label]) =>
-              `<option value="${status}"${item.status === status ? " selected" : ""}>${label}</option>`).join("")}
-          </select>
-        </div>
-        ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ""}
-      </article>`;
-    }).join("");
+    adminRequests = result.requests;
+    renderAdminRequests();
   } catch (error) {
     errorElement.textContent = error.message;
     errorElement.hidden = false;
@@ -5845,7 +6311,7 @@ async function loadMoreResults() {
 }
 
 document.addEventListener("click", async (event) => {
-  const target = event.target.closest("[data-view], [data-genre], [data-mood], [data-save], [data-details], [data-scroll], [data-card-open], [data-continue-watch], [data-remove-continue], [data-clear-filter], [data-clear-all-filters], [data-copy-filter-link], [data-save-filter-preset], [data-apply-preset], [data-delete-preset], [data-clear-presets], [data-resume-details], [data-saved-summary-filter], [data-review-open], [data-review-delete], [data-retry], [data-load-more], [data-catalog-page], [data-auth-mode], [data-open-admin], [data-profile-action], [data-settings-tab], [data-theme], [data-taste-genre], [data-random-pick], [data-open-picker], [data-pick-again], [data-pick-details]");
+  const target = event.target.closest("[data-view], [data-genre], [data-mood], [data-save], [data-details], [data-scroll], [data-card-open], [data-continue-watch], [data-remove-continue], [data-clear-filter], [data-clear-all-filters], [data-copy-filter-link], [data-save-filter-preset], [data-apply-preset], [data-delete-preset], [data-clear-presets], [data-resume-details], [data-saved-summary-filter], [data-review-open], [data-review-delete], [data-retry], [data-load-more], [data-catalog-page], [data-auth-mode], [data-open-admin], [data-profile-action], [data-settings-tab], [data-theme], [data-taste-genre], [data-random-pick], [data-open-picker], [data-pick-again], [data-pick-details], [data-provider-link]");
   if (!target) return;
   if (target.dataset.settingsTab) {
     openSettingsDialog(target.dataset.settingsTab);
@@ -5898,6 +6364,30 @@ document.addEventListener("click", async (event) => {
     const key = target.dataset.pickDetails;
     document.querySelector("#pick-dialog")?.close();
     await openDetails(key);
+  } else if (target.dataset.providerLink) {
+    const providerId = target.dataset.providerLink;
+    if (!/^\d{1,7}$/.test(providerId)) return;
+    dialog.close();
+    providerSequence++;
+    providerResults = null;
+    providerLoading = false;
+    providerLoadMoreError = null;
+    providerFilter = providerId;
+    query = "";
+    searchInput.value = "";
+    searchResults = null;
+    searchPage = 1;
+    searchTotalPages = 1;
+    searchTotalResults = 0;
+    searchSequence++;
+    loading = false;
+    loadingMore = false;
+    loadMoreError = null;
+    clearTimeout(searchTimer);
+    if (searchRecent) searchRecent.hidden = true;
+    view = "discover";
+    syncProviderSelect();
+    void loadProviderTitles(false);
   } else if (target.hasAttribute("data-random-pick")) {
     const candidates = getVisibleFilms();
     if (!candidates.length) {
@@ -5951,6 +6441,7 @@ document.addEventListener("click", async (event) => {
     } else if (target.dataset.profileAction === "login") {
       openAuthDialog("login");
     } else if (target.dataset.profileAction === "logout") {
+      if (!window.confirm("Biztosan ki szeretnél jelentkezni?")) return;
       document.querySelector("#profile-logout-link").disabled = true;
       try {
         await stopPlaybackLease();
@@ -6025,6 +6516,14 @@ searchInput.addEventListener("focus", () => {
 searchInput.addEventListener("input", () => {
   query = searchInput.value.trim();
   view = "discover";
+  if (query && providerFilter) {
+    providerFilter = "";
+    providerResults = null;
+    providerLoading = false;
+    providerLoadMoreError = null;
+    providerSequence++;
+    syncProviderSelect();
+  }
   searchSequence++;
   loadingMore = false;
   loadMoreError = null;
@@ -6066,11 +6565,38 @@ searchInput.addEventListener("change", () => {
 document.querySelector("#clear-filters").addEventListener("click", () => {
   resetFiltersAndSearch({ focusSearch: true });
 });
-document.querySelector("#watchlist-filter").addEventListener("change", render);
-document.querySelector("#catalog-sort").addEventListener("change", render);
-document.querySelector("#catalog-type-filter").addEventListener("change", render);
-document.querySelector("#catalog-rating-filter").addEventListener("change", render);
-document.querySelector("#catalog-year-filter").addEventListener("change", render);
+watchlistFilter.addEventListener("change", render);
+catalogSort.addEventListener("change", render);
+catalogTypeFilter.addEventListener("change", render);
+catalogRatingFilter.addEventListener("change", render);
+catalogYearFilter.addEventListener("change", render);
+providerFilterSelect?.addEventListener("change", () => {
+  providerSequence++;
+  providerResults = null;
+  providerLoading = false;
+  providerLoadMoreError = null;
+  providerFilter = providerFilterSelect.value;
+  if (!providerFilter) {
+    render();
+    return;
+  }
+  if (query) {
+    query = "";
+    searchInput.value = "";
+    searchResults = null;
+    searchPage = 1;
+    searchTotalPages = 1;
+    searchTotalResults = 0;
+    searchSequence++;
+    clearTimeout(searchTimer);
+    if (searchRecent) searchRecent.hidden = true;
+  }
+  loading = false;
+  loadingMore = false;
+  loadMoreError = null;
+  if (!["discover", "movies", "series"].includes(view)) view = "discover";
+  void loadProviderTitles(false);
+});
 document.querySelector("#clear-history").addEventListener("click", () => {
   historyItems = [];
   saveHistory();
@@ -6366,6 +6892,10 @@ document.querySelector("#refresh-admin").addEventListener("click", loadAdminPane
 document.querySelector("#admin-user-search")?.addEventListener("input", renderAdminUsers);
 document.querySelector("#admin-user-role-filter")?.addEventListener("change", renderAdminUsers);
 document.querySelector("#admin-review-search")?.addEventListener("input", renderAdminReviews);
+document.querySelector("#admin-review-rating-filter")?.addEventListener("change", renderAdminReviews);
+document.querySelector("#admin-audit-search")?.addEventListener("input", renderAdminAudit);
+document.querySelector("#admin-request-search")?.addEventListener("input", renderAdminRequests);
+document.querySelector("#admin-request-status-filter")?.addEventListener("change", renderAdminRequests);
 document.querySelector("#export-admin-users")?.addEventListener("click", () => {
   const csvCell = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const rows = [
@@ -6394,6 +6924,65 @@ document.querySelector("#export-admin-users")?.addEventListener("click", () => {
 document.querySelector("#refresh-requests").addEventListener("click", loadAdminRequests);
 document.querySelector("#refresh-admin-catalog").addEventListener("click", loadAdminCatalogTitles);
 document.querySelector("#admin-catalog-search").addEventListener("input", renderAdminCatalogTitles);
+async function loadSiteEffectsAdmin() {
+  const error = document.querySelector("#site-effects-error");
+  const status = document.querySelector("#site-effects-status");
+  if (error) error.hidden = true;
+  if (status) status.textContent = "Betöltés…";
+  try {
+    const result = await requestApi("/admin/site-effects");
+    const config = result.siteEffects || {};
+    document.querySelector("#site-effects-enabled").checked = config.enabled === true;
+    document.querySelector("#site-effects-auto-start").checked = config.autoStart !== false;
+    document.querySelector("#site-effects-sound").checked = config.sound !== false;
+    document.querySelector("#site-effects-user-disable").checked = config.allowUserDisable !== false;
+    document.querySelector("#site-effects-type").value = config.effect || "christmas";
+    document.querySelector("#site-effects-duration").value = String(config.durationSeconds || 12);
+    if (status) status.textContent = "A beállítások betöltve.";
+  } catch (loadError) {
+    if (status) status.textContent = "";
+    if (error) {
+      error.textContent = loadError.message;
+      error.hidden = false;
+    }
+  }
+}
+
+document.querySelector("#site-effects-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = event.currentTarget.querySelector("button[type='submit']");
+  const error = document.querySelector("#site-effects-error");
+  const status = document.querySelector("#site-effects-status");
+  submit.disabled = true;
+  if (error) error.hidden = true;
+  if (status) status.textContent = "Mentés…";
+  try {
+    const result = await requestApi("/admin/site-effects", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled: document.querySelector("#site-effects-enabled").checked,
+        autoStart: document.querySelector("#site-effects-auto-start").checked,
+        sound: document.querySelector("#site-effects-sound").checked,
+        allowUserDisable: document.querySelector("#site-effects-user-disable").checked,
+        effect: document.querySelector("#site-effects-type").value,
+        durationSeconds: Number(document.querySelector("#site-effects-duration").value)
+      })
+    });
+    if (status) status.textContent = result.siteEffects?.enabled
+      ? "Az effekt mentve és bekapcsolva."
+      : "Az effekt mentve és kikapcsolva.";
+  } catch (saveError) {
+    if (status) status.textContent = "";
+    if (error) {
+      error.textContent = saveError.message;
+      error.hidden = false;
+    }
+  } finally {
+    submit.disabled = false;
+  }
+});
+
 function openAdminSection(section) {
   if (section === "sources") {
     void openSourceDirectory();
@@ -6402,8 +6991,11 @@ function openAdminSection(section) {
   showAdminSection(section);
   if (section === "videos") void loadLocalVideoLibrary();
   if (section === "reviews") void loadAdminReviews();
+  if (section === "requests") void loadAdminRequests();
   if (section === "email") void loadAdminEmail();
   if (section === "audit") void loadAdminAudit();
+  if (section === "effects") void loadSiteEffectsAdmin();
+  if (section === "mysql-backups") void loadMysqlBackups();
 }
 
 document.querySelectorAll(".admin-nav-item[data-admin-section]").forEach((button) => {
@@ -6414,6 +7006,42 @@ document.querySelectorAll("[data-admin-jump]").forEach((button) => {
 });
 document.querySelector("#refresh-admin-email")?.addEventListener("click", () => void loadAdminEmail());
 document.querySelector("#refresh-admin-audit")?.addEventListener("click", () => void loadAdminAudit());
+document.querySelector("#refresh-mysql-backups")?.addEventListener("click", () => void loadMysqlBackups());
+document.querySelector("#mysql-backup-settings-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = event.currentTarget.querySelector("button[type='submit']");
+  submit.disabled = true;
+  try {
+    await requestApi("/admin/mysql-backups/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled: document.querySelector("#mysql-backup-enabled-input").checked,
+        intervalSeconds: Number(document.querySelector("#mysql-backup-interval-input").value),
+        retention: Number(document.querySelector("#mysql-backup-retention-input").value)
+      })
+    });
+    showToast("A MySQL mentési beállítások elmentve.");
+    await loadMysqlBackups();
+  } catch (error) {
+    showToast(`A mentési beállítások nem menthetők: ${error.message}`);
+  } finally {
+    submit.disabled = false;
+  }
+});
+document.querySelector("#mysql-backup-create")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const result = await requestApi("/admin/mysql-backups", { method: "POST" });
+    showToast(`Mentés létrehozva: ${result.backup.name}`);
+    await loadMysqlBackups();
+  } catch (error) {
+    showToast(`A mentés nem sikerült: ${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
+});
 document.querySelector("#admin-email-test-form")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const to = document.querySelector("#admin-email-test-to").value.trim();
@@ -6969,7 +7597,9 @@ document.querySelector("#admin-request-list").addEventListener("change", async (
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: select.value })
     });
-    await loadAdminRequests();
+    const updated = adminRequests.find((item) => String(item.id) === String(select.dataset.requestStatus));
+    if (updated) updated.status = select.value;
+    renderAdminRequests();
     showToast("A kérés állapota frissült.");
   } catch (error) {
     select.value = previousStatus;
@@ -7810,6 +8440,7 @@ if (tvConnectionRoute) document.body.classList.add("tv-connect-mode");
 setupCustomCursor();
 saveSettings();
 saveList();
+void loadProviderOptions();
 const startupHome = loadHome();
 if (linkedFilters?.query && ["discover", "movies", "series"].includes(linkedFilters.view)) {
   const linkedQuery = linkedFilters.query;

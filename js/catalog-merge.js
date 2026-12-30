@@ -7,6 +7,7 @@
   function normalizeMergeTitle(title) {
     return String(title || "")
       .normalize("NFD")
+      .replace(/[\/|]+/gu, " es ")
       .replace(/\p{Diacritic}/gu, "")
       .toLocaleLowerCase("hu")
       .replace(/[^\p{L}\p{N}]+/gu, " ")
@@ -69,12 +70,19 @@
 
   function cleanMergeSourceTitle(title) {
     let cleaned = String(title || "")
+      .replace(/^\s*(?:old\s+video)\s*\d*\s*[-_:]?\s*/iu, "")
+      .replace(/\s*-\s*(?:magyar\s+kisfilm)\b(?:\s+hun(?:garyfilms)?\b.*)?$/iu, "")
+      .replace(/\s+(?:jó\s+minőség(?:ű)?|jó\s+minőségben)\s+(?:a\s+)?(?:videámon|videón)\b(?:\s*[-_:]\s*(?:hun(?:garyfilms)?))?\s*/iu, "")
       .replace(/\s+\d{4}[./-]\d{1,2}[./-]\d{1,2}\s*$/u, "")
       .replace(/[_.]+/g, " ").replace(/\s+/g, " ").trim();
     cleaned = cleaned
       .replace(/\s*[\[(]\s*(?:eredeti|original)\s*[\])]\s*$/iu, "");
+    cleaned = cleaned
+      .replace(/\s*-\s*(?:magyar\s+kisfilm)\b(?:\s+hun(?:garyfilms)?\b.*)?$/iu, "");
+    cleaned = cleaned
+      .replace(/\s+(?:jó\s+minőség(?:ű)?|jó\s+minőségben)\s+(?:a\s+)?(?:videámon|videón)\b(?:\s*[-_:]\s*(?:hun(?:garyfilms)?))?\s*/iu, "");
     cleaned = cleaned.replace(
-      /(?:^|\s|[-–—])(?:teljes\s+film|teljes|magyarul|eredeti|original|szinkronos|feliratos|hun(?:garyfilms)?|eng|1080p|720p|480p|2160p|4k|web[- ]?dl|web[- ]?rip|nf|netflix|hdtv|blu[- ]?ray|bdrip|x264|x265|hevc)\b.*$/iu,
+      /(?:^|\s|[-–—:])(?:teljes\s+film|teljes|magyarul|eredeti|original|szinkronos|feliratos|hun(?:garyfilms)?|hf|eng|1080p|720p|480p|2160p|4k|web[- ]?dl|web[- ]?rip|nf|netflix|hdtv|blu[- ]?ray|bdrip|x264|x265|hevc)\b.*$/iu,
       ""
     );
     return cleaned.replace(/[\s!?.:;,_–—-]+$/u, "").trim();
@@ -83,6 +91,11 @@
   function getMergeTitleAliases(title) {
     const cleaned = cleanMergeSourceTitle(title);
     const aliases = [cleaned, title].filter(Boolean);
+    const titleOnly = cleaned
+      .replace(/^\s*reszkessetek\s+betörők\s+1\s+/iu, "Reszkessetek betörők ")
+      .replace(/\s+(?:1|i)\s*$/iu, "")
+      .trim();
+    if (titleOnly && titleOnly !== cleaned) aliases.push(titleOnly);
     const segments = cleaned.split(/\s*[\/|]\s*/u).filter(Boolean);
     if (segments.length > 1) {
       aliases.push(...segments);
@@ -157,11 +170,14 @@
   }
 
   function parseMergeTitleYear(title) {
-    const match = String(title || "").match(
+    const value = String(title || "");
+    const match = value.match(
       /^(.*?)(?:\s*[\[(]\s*|[\s._-]+)((?:18|19|20)\d{2})(?:\s*[\])])?(?:[\s._-]+(?:2160p|1080p|720p|480p|4k|web[- .]?dl|web[- .]?rip|blu[- .]?ray|bdrip|hdtv|x264|x265|hevc|hun|eng)\b.*)?\s*$/iu
+    ) || value.match(
+      /^(.*?)\s+((?:18|19|20)\d{2})(?:\s+.*)?$/iu
     );
     return match && match[1].trim()
-      ? { title: match[1].trim(), year: match[2] }
+      ? { title: match[1].trim(), year: match[2] || match[0].match(/(18|19|20)\d{2}/u)?.[0] || "" }
       : null;
   }
 
@@ -305,9 +321,15 @@
       const sourceTitleAliases = namedEpisode
         ? [namedEpisode.title]
         : getMergeTitleAliases(source.title);
+      const cleanedSourceTitle = cleanMergeSourceTitle(source.title);
+      const cleanedSourceSegments = cleanedSourceTitle.split(/\s*[\/|]\s*/u).filter(Boolean);
+      const primaryTitleVariants = namedEpisode
+        ? [namedEpisode.title]
+        : [episode?.title, namedEpisode?.title, titleYear?.title,
+            cleanedSourceSegments[0] || cleanedSourceTitle].filter(Boolean);
       const titleVariants = new Set([
-        episode?.title, namedEpisode?.title, titleYear?.title,
-        cleanMergeSourceTitle(source.title)
+        ...primaryTitleVariants,
+        ...(source.isCustom ? sourceTitleAliases : [])
       ].filter(Boolean));
       const searchTitle = (episode?.title || namedEpisode?.title || titleYear?.title ||
         cleanMergeSourceTitle(source.title) || source.title)
@@ -330,17 +352,35 @@
       const candidates = new Map();
       const addCandidate = (film) => {
         const titleScore = getMergeTitleMatchScore(film, titleVariants);
+        const primaryTitleScore = getMergeTitleMatchScore(film, primaryTitleVariants);
+        const preferredTitleScore = primaryTitleScore
+          ? primaryTitleScore + 100
+          : titleScore;
         const crossTypeTitleMatch = film.mediaType !== source.mediaType && !episode && !namedEpisode;
         if (crossTypeTitleMatch && (!seriesTitleAttachment ||
             normalizeMergeTitle(cleanMergeSourceTitle(source.title)) !== normalizeMergeTitle(film.title))) return;
+        const exactPrimaryMatch = primaryTitleScore >= 1000;
+        const yearDifference = sourceYear && film.year
+          ? Math.abs(Number(sourceYear) - Number(film.year))
+          : null;
+        const yearCompatible = !yearConflict && mergeTitleYearMatches(source, film, sourceYear);
+        const relaxedYearMatch = exactPrimaryMatch &&
+          yearDifference !== null &&
+          yearDifference === 1 &&
+          Number(film.year) <= Number(sourceYear) &&
+          sourceLooksLikeMovie;
         if (film.key !== source.key && searchTypes.includes(film.mediaType) &&
-            (film.posterPath || film.backdropPath) &&
-            (titleScore >= 1000 || (titleScore >= 700 && sourceYear && film.year &&
+            ((film.posterPath || film.backdropPath) ||
+              preferredTitleScore >= 1000) &&
+            (preferredTitleScore >= 1000 || (preferredTitleScore >= 700 && sourceYear && film.year &&
               String(sourceYear) === String(film.year))) &&
-            !yearConflict && mergeTitleYearMatches(source, film, sourceYear)) {
-          const score = titleScore;
+            (yearCompatible || relaxedYearMatch)) {
+          const score = preferredTitleScore + (yearCompatible ? 0 : -50) +
+            (yearDifference === 0 ? 10 : 0);
           const previous = candidates.get(film.key);
-          if (!previous || score > previous.score) candidates.set(film.key, { film, score });
+          if (!previous || score > previous.score) {
+            candidates.set(film.key, { film, score, primaryTitleScore });
+          }
         }
       };
       for (const film of adminCatalogTitles) addCandidate(film);
@@ -362,6 +402,12 @@
           candidates.clear();
           for (const candidate of seriesCandidates) candidates.set(candidate.film.key, candidate);
         }
+      }
+      const primaryCandidates = [...candidates.values()]
+        .filter((candidate) => candidate.primaryTitleScore > 0);
+      if (primaryCandidates.length) {
+        candidates.clear();
+        for (const candidate of primaryCandidates) candidates.set(candidate.film.key, candidate);
       }
       const rankedCandidates = [...candidates.values()]
         .sort((left, right) => right.score - left.score);

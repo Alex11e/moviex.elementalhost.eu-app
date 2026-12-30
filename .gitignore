@@ -4,3 +4,5 @@ node_modules/
 !.env.example
 data/*.sqlite*
 data/films/
+data/mysql-backups/
+data/mysql-backup-settings.json

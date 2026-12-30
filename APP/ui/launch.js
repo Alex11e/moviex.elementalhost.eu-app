@@ -74,25 +74,31 @@
     if (progress) progress.hidden = true;
     window.location.replace(target);
   };
+  const connectToSite = async () => {
+    if (retry) retry.hidden = true;
+    if (progress) progress.hidden = false;
+    announceAppStatus("A MovieX-kapcsolat ellenőrzése…");
+    try {
+      const invoke = window.__TAURI__?.core?.invoke;
+      if (typeof invoke === "function") await invoke("check_site_connection");
+      openTarget();
+    } catch (error) {
+      if (progress) progress.hidden = true;
+      announceAppStatus(`Nem sikerült csatlakozni: ${error.message || error}`);
+      if (retry) retry.hidden = false;
+    }
+  };
   retry?.addEventListener("click", () => {
     announceAppStatus("Újrapróbálás…");
-    openTarget();
+    void connectToSite();
   });
   if (navigator.onLine === false) {
     if (progress) progress.hidden = true;
     if (status) status.textContent = "Nincs internetkapcsolat. Kapcsold vissza a hálózatot az alkalmazás indításához.";
     if (retry) retry.hidden = false;
-    window.addEventListener?.("online", openTarget, { once: true });
+    window.addEventListener?.("online", () => void connectToSite(), { once: true });
     return;
   }
 
-  // Launch first: release checks and third-party requests must not block the
-  // app from opening, especially on slow or captive networks.
-  if (typeof window.requestAnimationFrame === "function") {
-    window.requestAnimationFrame(openTarget);
-  } else if (typeof window.setTimeout === "function") {
-    window.setTimeout(openTarget, 0);
-  } else {
-    openTarget();
-  }
+  void connectToSite();
 })();

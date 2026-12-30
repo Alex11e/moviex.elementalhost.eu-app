@@ -1,12 +1,12 @@
+mod native_api;
+
 use serde::Deserialize;
-#[cfg(not(mobile))]
-use tauri::menu::{Menu, MenuItem};
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::Manager;
 #[cfg(mobile)]
 use tauri_plugin_opener::OpenerExt;
+#[cfg(target_os = "ios")]
 use url::Url;
 
-const MOVIEX_ORIGIN: &str = "https://moviex.elementalhost.eu";
 const MOVIEX_RELEASES_API: &str =
     "https://api.github.com/repos/Alex11e/moviex.elementalhost.eu-app/releases/latest";
 
@@ -203,140 +203,32 @@ async fn check_and_download_update(_app: &tauri::AppHandle) -> Result<(), String
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum SitePage {
-    Home,
-    TvPairing,
-}
-
-impl SitePage {
-    fn window_label(self) -> &'static str {
-        match self {
-            Self::Home => "moviex-home",
-            Self::TvPairing => "moviex-tv",
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Home => "MovieX",
-            Self::TvPairing => "MovieX TV párosítás",
-        }
-    }
-
-    fn path(self) -> &'static str {
-        match self {
-            Self::Home => "/",
-            Self::TvPairing => "/tv",
-        }
-    }
-
-    fn size(self) -> (f64, f64) {
-        match self {
-            Self::Home => (1360.0, 860.0),
-            Self::TvPairing => (1280.0, 720.0),
-        }
-    }
-}
-
-fn is_allowed_navigation(destination: &Url) -> bool {
-    destination.scheme() == "https" && destination.host_str() == Some("moviex.elementalhost.eu")
-}
-
-fn open_site_window(app: &tauri::AppHandle, page: SitePage) -> Result<(), String> {
-    let label = page.window_label();
-    if let Some(window) = app.get_webview_window(label) {
-        return window.set_focus().map_err(|error| error.to_string());
-    }
-
-    let url = Url::parse(&format!("{MOVIEX_ORIGIN}{}", page.path()))
-        .map_err(|error| format!("Érvénytelen MovieX URL: {error}"))?;
-    let (width, height) = page.size();
-
-    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-        .title(page.title())
-        .on_navigation(is_allowed_navigation);
-    #[cfg(not(mobile))]
-    let builder = builder
-        .inner_size(width, height)
-        .min_inner_size(640.0, 480.0)
-        .center()
-        .resizable(true);
-    builder
-        .build()
-        .map(|_| ())
-        .map_err(|error| format!("A MovieX oldal nem nyitható meg: {error}"))
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(not(mobile))]
-    {
-        tauri::Builder::default()
-            .plugin(tauri_plugin_opener::init())
-            .setup(|app| {
-                if let Some(launcher) = app.get_webview_window("mobile-launcher") {
-                    launcher.close()?;
-                }
-                let open_home = MenuItem::with_id(
-                    app,
-                    "open-home",
-                    "MovieX filmek és sorozatok",
-                    true,
-                    None::<&str>,
-                )?;
-                let open_tv =
-                    MenuItem::with_id(app, "open-tv", "TV párosítás", true, None::<&str>)?;
-                let check_update = MenuItem::with_id(
-                    app,
-                    "check-update",
-                    "Frissítés keresése",
-                    true,
-                    None::<&str>,
-                )?;
-                let quit = MenuItem::with_id(app, "quit", "Kilépés", true, None::<&str>)?;
-                let menu = Menu::with_items(app, &[&open_home, &open_tv, &check_update, &quit])?;
-                app.set_menu(menu)?;
-                open_site_window(app.handle(), SitePage::Home).map_err(std::io::Error::other)?;
-                let app_handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = check_and_download_update(&app_handle).await {
-                        eprintln!("MovieX update check failed: {error}");
-                    }
-                });
-                Ok(())
-            })
-            .on_menu_event(|app, event| {
-                let result = match event.id().as_ref() {
-                    "open-home" => open_site_window(app, SitePage::Home),
-                    "open-tv" => open_site_window(app, SitePage::TvPairing),
-                    "check-update" => {
-                        let app_handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Err(error) = check_and_download_update(&app_handle).await {
-                                eprintln!("MovieX update check failed: {error}");
-                            }
-                        });
-                        Ok(())
-                    }
-                    "quit" => {
-                        app.exit(0);
-                        return;
-                    }
-                    _ => return,
-                };
-                if let Err(error) = result {
-                    eprintln!("{error}");
-                }
-            })
-            .run(tauri::generate_context!())
-            .expect("A MovieX Connect alkalmazás nem indítható el.");
-    }
-
-    #[cfg(mobile)]
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            native_api::api_get_base_url,
+            native_api::api_set_base_url,
+            native_api::api_get_device_profile,
+            native_api::api_set_device_profile,
+            native_api::api_get_session_storage,
+            native_api::api_get_session,
+            native_api::api_login,
+            native_api::api_get_public_config,
+            native_api::api_logout,
+            native_api::api_get_home,
+            native_api::api_search,
+            native_api::api_get_catalog,
+            native_api::api_claim_tv,
+            native_api::api_create_pairing,
+            native_api::api_get_pairing_status
+        ])
         .setup(|app| {
+            let config_directory = app.path().app_config_dir()?;
+            let api_state =
+                native_api::ApiState::new(config_directory).map_err(std::io::Error::other)?;
+            app.manage(api_state);
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = check_and_download_update(&app_handle).await {
@@ -351,41 +243,7 @@ pub fn run() {
 
 #[cfg(all(test, not(mobile)))]
 mod tests {
-    use super::{is_allowed_navigation, is_newer, SitePage, MOVIEX_ORIGIN};
-    use url::Url;
-
-    #[test]
-    fn pages_use_the_expected_moviex_routes() {
-        assert_eq!(
-            format!("{MOVIEX_ORIGIN}{}", SitePage::Home.path()),
-            "https://moviex.elementalhost.eu/"
-        );
-        assert_eq!(
-            format!("{MOVIEX_ORIGIN}{}", SitePage::TvPairing.path()),
-            "https://moviex.elementalhost.eu/tv"
-        );
-        assert_ne!(
-            SitePage::Home.window_label(),
-            SitePage::TvPairing.window_label()
-        );
-    }
-
-    #[test]
-    fn navigation_is_limited_to_the_moviex_https_origin() {
-        for address in [
-            "https://moviex.elementalhost.eu/",
-            "https://moviex.elementalhost.eu/tv",
-        ] {
-            assert!(is_allowed_navigation(&Url::parse(address).unwrap()));
-        }
-        for address in [
-            "http://moviex.elementalhost.eu/",
-            "https://example.com/",
-            "https://moviex.elementalhost.eu.example.com/",
-        ] {
-            assert!(!is_allowed_navigation(&Url::parse(address).unwrap()));
-        }
-    }
+    use super::is_newer;
 
     #[test]
     fn update_versions_are_compared_semantically() {

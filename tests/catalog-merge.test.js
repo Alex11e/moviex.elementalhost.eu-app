@@ -65,6 +65,47 @@ test("planner recognizes release filenames and rejects weak or ambiguous matches
   assert.equal(result.skipped.length, 1);
 });
 
+test("planner uses cleaned title variants and exact image-less matches", async () => {
+  const tools = createCatalogMergeTools(async () => ({ results: [] }));
+  const cases = [
+    ["Fingdal (eredeti)", "Fingdal"],
+    ["Topi/Zoli katapultálj!! 2005.05.11", "Topi és Zoli katapultálj"],
+    ["Michael Jackson The Verdict/Az ítélet", "Michael Jackson The Verdict"],
+    ["Michael Jackson The Verdict/Az ítélet Teljes 1080p NF WEB-DL HuN-HungaryFilms",
+      "Az ítélet"],
+    ["Old Video 01 Soproni Károly őrnagy HF", "Soproni Károly őrnagy"],
+    ["Reszkessetek betörők 1 Jó minőség a videámon: HungaryFilms", "Reszkessetek betörők"],
+    ["Ne félj! - Magyar kisfilm HungaryFilms", "Ne félj!"]
+  ];
+
+  for (const [index, [sourceTitle, targetTitle]] of cases.entries()) {
+    const source = film(100 + index, sourceTitle, { isCustom: true });
+    const target = film(200 + index, targetTitle);
+    const result = await tools.planCatalogMerges([source, target]);
+    assert.equal(result.plan.length, 1, `${sourceTitle} -> ${targetTitle}`);
+    assert.equal(result.plan[0].target.key, target.key);
+  }
+});
+
+test("planner prefers the primary side of slash titles and resolves nearby release years", async () => {
+  const tools = createCatalogMergeTools(async () => ({ results: [] }));
+  const slashResult = await tools.planCatalogMerges([
+    film(90, "Michael Jackson The Verdict/Az ítélet Teljes 1080p NF WEB-DL", { isCustom: true }),
+    film(91, "Az ítélet", { artwork: true }),
+    film(92, "Michael Jackson The Verdict", { artwork: true })
+  ]);
+  assert.equal(slashResult.plan.length, 1);
+  assert.equal(slashResult.plan[0].target.key, "movie:92");
+
+  const grinchResult = await tools.planCatalogMerges([
+    film(93, "A grincs TELJES FILM MAGYARUL 2019 HungaryFilms", { isCustom: true }),
+    film(94, "A Grincs", { year: "2018", artwork: true }),
+    film(95, "A Grincs", { year: "2020", artwork: true })
+  ]);
+  assert.equal(grinchResult.plan.length, 1);
+  assert.equal(grinchResult.plan[0].target.key, "movie:94");
+});
+
 test("named episodes must match a unique episode within the series", async () => {
   const tools = createCatalogMergeTools(async (url) => {
     if (url.startsWith("/search?")) return { results: [] };

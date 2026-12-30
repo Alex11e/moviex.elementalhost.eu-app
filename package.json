@@ -5,7 +5,7 @@
   "description": "TMDB-alapú filmes katalógus webapp",
   "scripts": {
     "start": "node server.js",
-    "build": "node --check app.js && node --check server.js && node --check local-videos.js && node --check folder-videos.js && node --check mkv-transcode.js && node --check direct-messages.js && node --check activity.js && node --check screen-share.js && node --check db.js && node --check service-worker.js && node --check APP/ui/launch.js && node --check js/public-api.js && node --check js/video-source-policy.js && node --check js/local-video-player.js && node --check js/tv-platform.js && node --check js/recap.js && node --check js/catalog-filter.js && node --check js/catalog-merge.js && node --check js/recommendations.js && node --check js/library.js && node --check js/search-history.js && node --check js/list-backup.js && node --check js/direct-messages.js && node --check js/screen-share.js && node --check js/turnstile.js && node --check js/maintenance.js",
+    "build": "node --check app.js && node --check server.js && node --check room-signaling.js && node --check local-videos.js && node --check folder-videos.js && node --check mkv-transcode.js && node --check direct-messages.js && node --check activity.js && node --check screen-share.js && node --check mysql-backup.js && node --check mysql-backup-dump.js && node --check db.js && node --check service-worker.js && node --check APP/ui/launch.js && node --check APP/ui/app.js && node --check js/public-api.js && node --check js/video-source-policy.js && node --check js/local-video-player.js && node --check js/tv-platform.js && node --check js/recap.js && node --check js/catalog-filter.js && node --check js/catalog-merge.js && node --check js/recommendations.js && node --check js/library.js && node --check js/search-history.js && node --check js/list-backup.js && node --check js/direct-messages.js && node --check js/screen-share.js && node --check js/turnstile.js && node --check js/maintenance.js && node --check js/site-effects.js",
     "test": "node --test",
     "tauri": "tauri"
   },
@@ -25,7 +25,8 @@
     "express-rate-limit": "^8.7.6",
     "hls.js": "^1.6.0",
     "mysql2": "^3.27.0",
-    "nodemailer": "^7.0.13"
+    "nodemailer": "^7.0.13",
+    "ws": "^8.23.4"
   },
   "allowScripts": {
     "better-sqlite3@13.2.0": true

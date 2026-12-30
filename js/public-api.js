@@ -38,7 +38,25 @@
         headers: { Accept: "application/json", ...(headers || {}) },
         ...fetchOptions
       });
-      const body = await response.json();
+      const text = typeof response.text === "function" ? await response.text() : null;
+      let body;
+      if (text === null) {
+        body = await response.json();
+      } else try {
+        body = text ? JSON.parse(text) : {};
+      } catch {
+        const preview = text.trimStart().slice(0, 40);
+        const error = new Error(
+          response.status === 404
+            ? "A kéréshez tartozó API-végpont nem található."
+            : preview.startsWith("<")
+              ? "A kiszolgáló HTML-oldalt adott vissza az API-válasz helyett."
+              : "A kiszolgáló érvénytelen választ adott."
+        );
+        error.code = "invalid_json_response";
+        error.status = response.status;
+        throw error;
+      }
       if (!response.ok) {
         const error = new Error(body.message || "Nem sikerült betölteni az adatokat.");
         error.code = body.code || "api_error";

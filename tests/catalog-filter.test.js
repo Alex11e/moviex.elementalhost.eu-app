@@ -35,7 +35,8 @@ test("filter links serialize and restore active discovery state", () => {
     rating: "7",
     year: "2020s",
     sort: "match",
-    watchlist: "all"
+    watchlist: "all",
+    provider: "8"
   });
   const params = new URLSearchParams(query);
   assert.equal(params.get("genre"), "Sci-fi");
@@ -45,6 +46,7 @@ test("filter links serialize and restore active discovery state", () => {
   assert.equal(params.get("rating"), "7");
   assert.equal(params.get("year"), "2020s");
   assert.equal(params.get("sort"), "match");
+  assert.equal(params.get("provider"), "8");
   assert.equal(params.has("view"), false);
   assert.equal(params.has("list"), false);
   assert.deepEqual({ ...helper.parseFilterQuery(`?${query}`) }, {
@@ -56,7 +58,8 @@ test("filter links serialize and restore active discovery state", () => {
     rating: "7",
     year: "2020s",
     sort: "match",
-    watchlist: "all"
+    watchlist: "all",
+    provider: "8"
   });
   assert.equal(helper.parseFilterQuery("?sharedList=abc&watch=tv"), null);
   const fallback = helper.parseFilterQuery("?view=unknown&mood=bad&rating=99&year=bad&sort=bad&type=bad&list=bad");
@@ -67,5 +70,8 @@ test("filter links serialize and restore active discovery state", () => {
   assert.equal(fallback.sort, "recent");
   assert.equal(fallback.type, "all");
   assert.equal(fallback.watchlist, "all");
+  assert.equal(fallback.provider, "");
+  assert.equal(helper.normalizeFilters({ provider: "12;drop" }).provider, "");
+  assert.equal(helper.parseFilterQuery("?provider=8").provider, "8");
   assert.equal(helper.buildFilterQuery({}), "");
 });

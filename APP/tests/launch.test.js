@@ -91,3 +91,73 @@ test("Desktop launcher also creates the custom cursor", () => {
     true
   );
 });
+
+test("Native launcher verifies the MovieX API before opening the site", async () => {
+  let destination = "";
+  let invokedCommand = "";
+  const progress = { hidden: true };
+  const retry = { hidden: true, addEventListener() {} };
+  const status = { textContent: "" };
+  const document = {
+    documentElement: { classList: { add() {} } },
+    body: { append() {} },
+    createElement: () => ({ style: {}, classList: { toggle() {} }, setAttribute() {} }),
+    elementFromPoint: () => null,
+    querySelector: (selector) => ({
+      "#launcher-status": status,
+      "#launcher-retry": retry,
+      "#launcher-progress": progress
+    })[selector] || null
+  };
+  vm.runInNewContext(launcher, {
+    navigator: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", onLine: true },
+    document,
+    innerWidth: 1280,
+    innerHeight: 720,
+    requestAnimationFrame: (callback) => callback(),
+    localStorage: { setItem() {} },
+    window: {
+      __TAURI__: { core: { invoke: async (command) => { invokedCommand = command; } } },
+      location: { replace: (url) => { destination = url; } },
+      addEventListener() {}
+    }
+  });
+  await new Promise(setImmediate);
+  assert.equal(invokedCommand, "check_site_connection");
+  assert.equal(destination, "https://moviex.elementalhost.eu/");
+});
+
+test("Native launcher offers retry instead of navigating when the API is unreachable", async () => {
+  let destination = "";
+  const progress = { hidden: true };
+  const retry = { hidden: true, addEventListener() {} };
+  const status = { textContent: "" };
+  const document = {
+    documentElement: { classList: { add() {} } },
+    body: { append() {} },
+    createElement: () => ({ style: {}, classList: { toggle() {} }, setAttribute() {} }),
+    elementFromPoint: () => null,
+    querySelector: (selector) => ({
+      "#launcher-status": status,
+      "#launcher-retry": retry,
+      "#launcher-progress": progress
+    })[selector] || null
+  };
+  vm.runInNewContext(launcher, {
+    navigator: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", onLine: true },
+    document,
+    innerWidth: 1280,
+    innerHeight: 720,
+    requestAnimationFrame: (callback) => callback(),
+    localStorage: { setItem() {} },
+    window: {
+      __TAURI__: { core: { invoke: async () => { throw new Error("offline"); } } },
+      location: { replace: (url) => { destination = url; } },
+      addEventListener() {}
+    }
+  });
+  await new Promise(setImmediate);
+  assert.equal(destination, "");
+  assert.equal(retry.hidden, false);
+  assert.match(status.textContent, /offline/);
+});

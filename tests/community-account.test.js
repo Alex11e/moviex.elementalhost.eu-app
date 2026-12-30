@@ -90,6 +90,33 @@ test("account, review, shared-list and admin management endpoints work together"
   const userCookie = registered.cookie;
   const userId = registered.data.user.id;
 
+  const refreshedSession = await api(baseUrl, "/api/auth/refresh", {
+    method: "POST",
+    body: {},
+    cookie: userCookie
+  });
+  assert.equal(refreshedSession.status, 200);
+  assert.equal(refreshedSession.data.user.id, userId);
+  assert.equal(refreshedSession.data.expiresAt > Date.now(), true);
+  assert.equal(refreshedSession.cookie, userCookie);
+  assert.equal((await api(baseUrl, "/api/auth/refresh", { method: "POST", body: {} })).status, 401);
+
+  const pairing = await api(baseUrl, "/api/devices/pairing", { method: "POST", body: {} });
+  assert.equal(pairing.status, 201);
+  assert.match(pairing.data.code, /^[A-F0-9]{10}$/);
+  assert.match(pairing.data.pollToken, /^[A-Za-z0-9_-]{43}$/);
+  const claimedPairing = await api(baseUrl, "/api/devices/pairing/claim", {
+    method: "POST",
+    body: { code: pairing.data.code },
+    cookie: userCookie
+  });
+  assert.equal(claimedPairing.status, 200);
+  const pairingStatus = await api(baseUrl, `/api/devices/pairing/status/${pairing.data.pollToken}`);
+  assert.equal(pairingStatus.status, 200);
+  assert.equal(pairingStatus.data.status, "paired");
+  assert.equal(pairingStatus.data.user.id, userId);
+  assert.match(pairingStatus.cookie, /^moviex\.sid=/);
+
   const renamed = await api(baseUrl, "/api/auth/me", {
     method: "PATCH",
     body: { displayName: "Teszt Elek" },
@@ -164,7 +191,29 @@ test("account, review, shared-list and admin management endpoints work together"
     method: "POST", body: { email: "outsider@example.com", password: "UserPassword123!" }
   });
   assert.equal(outsider.status, 201);
-  assert.equal((await api(baseUrl, "/api/screen-share/preference", { cookie: userCookie })).data.enabled, true);
+  const defaultPreference = await api(baseUrl, "/api/screen-share/preference", { cookie: userCookie });
+  assert.equal(defaultPreference.data.enabled, true);
+  assert.equal(defaultPreference.data.autoAccept, true);
+  assert.equal(defaultPreference.data.autoHideIndicator, true);
+  assert.equal(defaultPreference.data.indicatorHideSeconds, 4);
+  assert.equal(defaultPreference.data.autoContentOnly, true);
+  assert.equal((await api(baseUrl, "/api/screen-share/preference", {
+    method: "PUT", cookie: userCookie, body: { enabled: true, autoAccept: "yes" }
+  })).status, 400);
+  assert.equal((await api(baseUrl, "/api/screen-share/preference", {
+    method: "PUT", cookie: userCookie, body: { enabled: true, indicatorHideSeconds: 1 }
+  })).status, 400);
+  const savedPreference = await api(baseUrl, "/api/screen-share/preference", {
+    method: "PUT", cookie: userCookie,
+    body: { enabled: true, autoAccept: false, autoHideIndicator: true, indicatorHideSeconds: 7, autoContentOnly: false }
+  });
+  assert.equal(savedPreference.status, 200);
+  assert.equal(savedPreference.data.autoAccept, false);
+  assert.equal(savedPreference.data.indicatorHideSeconds, 7);
+  assert.equal(savedPreference.data.autoContentOnly, false);
+  const reloadedPreference = await api(baseUrl, "/api/screen-share/preference", { cookie: userCookie });
+  assert.equal(reloadedPreference.data.autoAccept, false);
+  assert.equal(reloadedPreference.data.autoContentOnly, false);
   assert.equal((await api(baseUrl, "/api/screen-share/requests", {
     method: "POST", cookie: userCookie, body: { userId: outsider.data.user.id, clientId: userClient }
   })).status, 403);
@@ -194,6 +243,48 @@ test("account, review, shared-list and admin management endpoints work together"
     method: "POST", cookie: adminCookie, body: { clientId: adminClient, answer: "v=0\r\nviewer" }
   })).status, 200);
   assert.equal((await api(baseUrl, `${sharePath}?clientId=${userClient}`, { cookie: userCookie })).data.answer, "v=0\r\nviewer");
+  const callStart = await api(baseUrl, `${sharePath}/call`, {
+    method: "POST", cookie: adminCookie,
+    body: { clientId: adminClient, action: "start", offer: "v=0\r\nvoice-offer" }
+  });
+  assert.equal(callStart.status, 201);
+  assert.equal(callStart.data.call.status, "ringing");
+  assert.equal(callStart.data.call.offer, null);
+  const targetCall = await api(baseUrl, `${sharePath}?clientId=${userClient}`, { cookie: userCookie });
+  assert.equal(targetCall.data.call.status, "ringing");
+  assert.equal(targetCall.data.call.offer, "v=0\r\nvoice-offer");
+  assert.equal((await api(baseUrl, `${sharePath}/call`, {
+    method: "POST", cookie: userCookie,
+    body: { clientId: userClient, action: "accept", answer: "not-sdp" }
+  })).status, 400);
+  const callAccept = await api(baseUrl, `${sharePath}/call`, {
+    method: "POST", cookie: userCookie,
+    body: { clientId: userClient, action: "accept", answer: "v=0\r\nvoice-answer" }
+  });
+  assert.equal(callAccept.status, 200);
+  assert.equal(callAccept.data.call.status, "active");
+  const adminCall = await api(baseUrl, `${sharePath}?clientId=${adminClient}`, { cookie: adminCookie });
+  assert.equal(adminCall.data.call.status, "active");
+  assert.equal(adminCall.data.call.answer, "v=0\r\nvoice-answer");
+  assert.equal(adminCall.data.call.offer, null);
+  assert.equal((await api(baseUrl, `${sharePath}/call`, {
+    method: "POST", cookie: outsider.cookie,
+    body: { clientId: otherClient, action: "end" }
+  })).status, 404);
+  const callEnd = await api(baseUrl, `${sharePath}/call`, {
+    method: "POST", cookie: adminCookie, body: { clientId: adminClient, action: "end" }
+  });
+  assert.equal(callEnd.status, 200);
+  assert.equal(callEnd.data.call.status, "ended");
+  assert.equal((await api(baseUrl, `${sharePath}/call`, {
+    method: "POST", cookie: adminCookie,
+    body: { clientId: adminClient, action: "start", offer: "v=0\r\nafter-end" }
+  })).status, 201);
+  const secondCall = await api(baseUrl, `${sharePath}/call`, {
+    method: "POST", cookie: userCookie, body: { clientId: userClient, action: "decline" }
+  });
+  assert.equal(secondCall.status, 200);
+  assert.equal(secondCall.data.call.status, "declined");
   await api(baseUrl, "/api/screen-share/preference", { method: "PUT", cookie: userCookie, body: { enabled: false } });
   const endedShare = await api(baseUrl, `${sharePath}?clientId=${adminClient}`, { cookie: adminCookie });
   assert.equal(endedShare.data.status, "closed");

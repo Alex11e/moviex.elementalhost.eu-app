@@ -1,0 +1,242 @@
+asyncapi: 2.6.0
+info:
+  title: MovieX Room Signaling
+  version: 1.0.0
+  description: >
+    WebSocket signaling for rooms. The client obtains a single-use, short-lived
+    signaling token from the authenticated REST API and sends it in the first
+    join frame. Account session tokens are never sent to this channel or placed in a URL.
+servers:
+  production:
+    url: moviex.elementalhost.eu
+    protocol: wss
+    description: Requires a short-lived room membership created through the REST API.
+channels:
+  /ws/signaling:
+    description: >
+      Connect without credentials, then authenticate immediately with the single-use
+      room token in the first join frame. The API issues this token only to an
+      authenticated room member; never send the account session token here.
+    publish:
+      message:
+        oneOf:
+          - $ref: "#/components/messages/Join"
+          - $ref: "#/components/messages/Offer"
+          - $ref: "#/components/messages/Answer"
+          - $ref: "#/components/messages/IceCandidate"
+          - $ref: "#/components/messages/Leave"
+          - $ref: "#/components/messages/Ping"
+    subscribe:
+      message:
+        oneOf:
+          - $ref: "#/components/messages/Joined"
+          - $ref: "#/components/messages/PeerJoined"
+          - $ref: "#/components/messages/Offer"
+          - $ref: "#/components/messages/Answer"
+          - $ref: "#/components/messages/IceCandidate"
+          - $ref: "#/components/messages/PeerLeft"
+          - $ref: "#/components/messages/RoomState"
+          - $ref: "#/components/messages/Error"
+          - $ref: "#/components/messages/Pong"
+components:
+  messages:
+    Join:
+      payload:
+        $ref: "#/components/schemas/Join"
+    Joined:
+      payload:
+        $ref: "#/components/schemas/Joined"
+    PeerJoined:
+      payload:
+        $ref: "#/components/schemas/PeerJoined"
+    Offer:
+      payload:
+        $ref: "#/components/schemas/Description"
+    Answer:
+      payload:
+        $ref: "#/components/schemas/Description"
+    IceCandidate:
+      payload:
+        $ref: "#/components/schemas/IceCandidate"
+    Leave:
+      payload:
+        $ref: "#/components/schemas/Leave"
+    PeerLeft:
+      payload:
+        $ref: "#/components/schemas/PeerLeft"
+    RoomState:
+      payload:
+        $ref: "#/components/schemas/RoomState"
+    Error:
+      payload:
+        $ref: "#/components/schemas/Error"
+    Ping:
+      payload:
+        $ref: "#/components/schemas/Heartbeat"
+    Pong:
+      payload:
+        $ref: "#/components/schemas/Heartbeat"
+  schemas:
+    Envelope:
+      type: object
+      required: [type, roomId, requestId]
+      properties:
+        type:
+          type: string
+        roomId:
+          type: string
+          format: uuid
+        requestId:
+          type: string
+          format: uuid
+    Join:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [type, clientId, streamId, signalingToken]
+          properties:
+            type:
+              const: join
+            clientId:
+              type: string
+              format: uuid
+            streamId:
+              type: string
+              format: uuid
+            signalingToken:
+              type: string
+              minLength: 43
+              maxLength: 128
+              description: Single-use room-scoped credential from POST /api/rooms/{roomId}/streams.
+            direction:
+              enum: [publish, subscribe]
+    Joined:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [type, clientId, peers]
+          properties:
+            type:
+              const: joined
+            clientId:
+              type: string
+              format: uuid
+            peers:
+              type: array
+              items:
+                type: string
+                format: uuid
+    PeerJoined:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [type, clientId]
+          properties:
+            type:
+              const: peer-joined
+            clientId:
+              type: string
+              format: uuid
+    Description:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [type, from, to, sdp]
+          properties:
+            type:
+              enum: [offer, answer]
+            from:
+              type: string
+              format: uuid
+            to:
+              type: string
+              format: uuid
+            sdp:
+              type: string
+              minLength: 1
+              maxLength: 60000
+    IceCandidate:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [type, from, to, candidate]
+          properties:
+            type:
+              const: ice-candidate
+            from:
+              type: string
+              format: uuid
+            to:
+              type: string
+              format: uuid
+            candidate:
+              type: object
+              required: [candidate]
+              properties:
+                candidate:
+                  type: string
+                sdpMid:
+                  type: [string, "null"]
+                sdpMLineIndex:
+                  type: [integer, "null"]
+    Leave:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [type, clientId]
+          properties:
+            type:
+              const: leave
+            clientId:
+              type: string
+              format: uuid
+    PeerLeft:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [type, clientId]
+          properties:
+            type:
+              const: peer-left
+            clientId:
+              type: string
+              format: uuid
+    RoomState:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [type, participants]
+          properties:
+            type:
+              const: room-state
+            participants:
+              type: array
+              items:
+                type: object
+                required: [clientId, role]
+                properties:
+                  clientId:
+                    type: string
+                    format: uuid
+                  role:
+                    enum: [host, viewer]
+    Error:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [type, code, message]
+          properties:
+            type:
+              const: error
+            code:
+              type: string
+            message:
+              type: string
+    Heartbeat:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [type]
+          properties:
+            type:
+              enum: [ping, pong]

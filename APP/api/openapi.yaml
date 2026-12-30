@@ -1,0 +1,580 @@
+openapi: 3.1.0
+info:
+  title: MovieX Native Client API
+  version: 1.0.0
+  description: >
+    REST contract for the native MovieX client. Existing endpoints are
+    implemented by the current server. Room and stream endpoints marked
+    planned are the server work required before native WebRTC can be enabled.
+servers:
+  - url: https://moviex.elementalhost.eu
+    description: Production
+  - url: http://localhost:3000
+    description: Local development only
+tags:
+  - name: auth
+  - name: catalog
+  - name: pairing
+  - name: rooms
+  - name: streams
+paths:
+  /api/health:
+    get:
+      tags: [auth]
+      operationId: getHealth
+      responses:
+        "200":
+          description: API is available
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    const: ok
+  /api/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  format: password
+                turnstileToken:
+                  type: [string, "null"]
+      responses:
+        "200":
+          description: Authenticated; the native client stores the session cookie in the OS credential vault.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+                example: moviex.sid=<opaque-session-token>; Path=/; HttpOnly; Secure; SameSite=Lax
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "400":
+          $ref: "#/components/responses/ApiError"
+  /api/auth/refresh:
+    post:
+      tags: [auth]
+      operationId: refreshSession
+      security:
+        - moviexSession: []
+      responses:
+        "200":
+          description: Extends the current session and returns its cookie.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, expiresAt]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/User"
+                  expiresAt:
+                    type: integer
+                    format: int64
+                    description: Unix epoch in milliseconds
+        "401":
+          $ref: "#/components/responses/ApiError"
+  /api/auth/me:
+    get:
+      tags: [auth]
+      operationId: getCurrentUser
+      security:
+        - moviexSession: []
+      responses:
+        "200":
+          description: Current account, or null when signed out.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user:
+                    oneOf:
+                      - $ref: "#/components/schemas/User"
+                      - type: "null"
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      security:
+        - moviexSession: []
+      responses:
+        "200":
+          description: Session revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    const: true
+  /api/home:
+    get:
+      tags: [catalog]
+      operationId: getHome
+      responses:
+        "200":
+          description: Home-page catalog rows
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [trending, movies, series]
+                properties:
+                  trending:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Title"
+                  movies:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Title"
+                  series:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Title"
+  /api/catalog:
+    get:
+      tags: [catalog]
+      operationId: getCatalog
+      parameters:
+        - name: type
+          in: query
+          required: true
+          schema:
+            enum: [movie, tv]
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 1
+      responses:
+        "200":
+          description: A catalog page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogPage"
+  /api/search:
+    get:
+      tags: [catalog]
+      operationId: searchTitles
+      parameters:
+        - name: query
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 80
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 1
+      responses:
+        "200":
+          description: Matching catalog titles
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogPage"
+  /api/devices/pairing:
+    post:
+      tags: [pairing]
+      operationId: createDevicePairing
+      description: Creates a short-lived code for a TV or other receiving device.
+      responses:
+        "201":
+          description: Pairing code created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, pollToken, deviceId, expiresAt]
+                properties:
+                  code:
+                    type: string
+                    pattern: "^[A-F0-9]{10}$"
+                  pollToken:
+                    type: string
+                  deviceId:
+                    type: string
+                  expiresAt:
+                    type: integer
+                    format: int64
+  /api/devices/pairing/status/{pollToken}:
+    get:
+      tags: [pairing]
+      operationId: getPairingStatus
+      parameters:
+        - name: pollToken
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Pending or paired
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [status]
+                    properties:
+                      status:
+                        const: pending
+                  - type: object
+                    required: [status, user, deviceId]
+                    properties:
+                      status:
+                        const: paired
+                      user:
+                        $ref: "#/components/schemas/User"
+                      deviceId:
+                        type: string
+  /api/devices/pairing/claim:
+    post:
+      tags: [pairing]
+      operationId: claimDevicePairing
+      security:
+        - moviexSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  pattern: "^[A-Fa-f0-9]{10}$"
+      responses:
+        "200":
+          description: Pairing accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    const: true
+        "410":
+          $ref: "#/components/responses/ApiError"
+  /api/rooms:
+    post:
+      tags: [rooms]
+      operationId: createRoom
+      security:
+        - moviexSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode:
+                  enum: [watch-party, screen-share]
+                media:
+                  oneOf:
+                    - $ref: "#/components/schemas/MediaReference"
+                    - type: "null"
+      responses:
+        "201":
+          description: Room and short-lived join code created. Watch-party rooms require a media reference.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "400":
+          $ref: "#/components/responses/ApiError"
+  /api/rooms/join:
+    post:
+      tags: [rooms]
+      operationId: joinRoom
+      security:
+        - moviexSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [joinCode]
+              properties:
+                joinCode:
+                  type: string
+                  pattern: "^[A-HJ-NP-Z2-9]{8}$"
+      responses:
+        "200":
+          description: Joined room
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+        "409":
+          $ref: "#/components/responses/ApiError"
+  /api/rooms/{roomId}:
+    get:
+      tags: [rooms]
+      operationId: getRoom
+      security:
+        - moviexSession: []
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+      responses:
+        "200":
+          description: Room state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "404":
+          $ref: "#/components/responses/ApiError"
+  /api/rooms/{roomId}/streams:
+    post:
+      tags: [streams]
+      operationId: createStream
+      security:
+        - moviexSession: []
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [direction, kind, clientId]
+              properties:
+                direction:
+                  enum: [publish, subscribe]
+                kind:
+                  enum: [screen, video]
+                clientId:
+                  type: string
+                  format: uuid
+      responses:
+        "201":
+          description: Stream negotiation details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stream"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+        "409":
+          $ref: "#/components/responses/ApiError"
+  /api/streams/{streamId}:
+    delete:
+      tags: [streams]
+      operationId: closeStream
+      security:
+        - moviexSession: []
+      parameters:
+        - name: streamId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Stream closed
+        "404":
+          $ref: "#/components/responses/ApiError"
+components:
+  securitySchemes:
+    moviexSession:
+      type: apiKey
+      in: cookie
+      name: moviex.sid
+      description: Opaque session token; native clients persist it only in the OS credential vault.
+  parameters:
+    RoomId:
+      name: roomId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    ApiError:
+      description: API request failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+  schemas:
+    ApiError:
+      type: object
+      required: [message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    User:
+      type: object
+      required: [id, email, role]
+      properties:
+        id:
+          oneOf:
+            - type: integer
+            - type: string
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        role:
+          enum: [user, admin]
+    SessionResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+    Title:
+      type: object
+      required: [key, tmdbId, mediaType, title]
+      properties:
+        key:
+          type: string
+        tmdbId:
+          type: integer
+        mediaType:
+          enum: [movie, tv]
+        title:
+          type: string
+        type:
+          type: string
+        year:
+          type: string
+        rating:
+          type: string
+        description:
+          type: string
+        posterPath:
+          type: string
+        backdropPath:
+          type: string
+    CatalogPage:
+      type: object
+      required: [results, page, totalPages, totalResults]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/Title"
+        page:
+          type: integer
+        totalPages:
+          type: integer
+        totalResults:
+          type: integer
+    MediaReference:
+      type: object
+      required: [mediaType, tmdbId]
+      properties:
+        mediaType:
+          enum: [movie, tv]
+        tmdbId:
+          type: integer
+          minimum: 1
+    Room:
+      type: object
+      required: [roomId, mode, expiresAt, media, memberCount]
+      properties:
+        roomId:
+          type: string
+          format: uuid
+        mode:
+          enum: [watch-party, screen-share]
+        joinCode:
+          type: string
+          pattern: "^[A-HJ-NP-Z2-9]{8}$"
+          description: Returned only when creating the room.
+        expiresAt:
+          type: integer
+          format: int64
+        media:
+          oneOf:
+            - $ref: "#/components/schemas/MediaReference"
+            - type: "null"
+        memberCount:
+          type: integer
+          minimum: 1
+          maximum: 8
+    Stream:
+      type: object
+      required: [streamId, signalingUrl, signalingToken, tokenExpiresAt, iceServers]
+      properties:
+        streamId:
+          type: string
+          format: uuid
+        signalingUrl:
+          type: string
+          format: uri
+          description: WSS endpoint from AsyncAPI signaling contract.
+        signalingToken:
+          type: string
+          description: Single-use, room-scoped token; never the account session token.
+        tokenExpiresAt:
+          type: integer
+          format: int64
+        iceServers:
+          type: array
+          items:
+            type: object
+            required: [urls]
+            properties:
+              urls:
+                oneOf:
+                  - type: string
+                  - type: array
+                    items:
+                      type: string
+                      format: uri
+              username:
+                type: string
+              credential:
+                type: string

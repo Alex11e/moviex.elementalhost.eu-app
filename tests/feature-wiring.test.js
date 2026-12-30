@@ -6,6 +6,33 @@ const vm = require("node:vm");
 
 const root = path.join(__dirname, "..");
 
+test("seasonal effects are wired through public config, admin settings and user opt-out", () => {
+  const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
+  const effect = fs.readFileSync(path.join(root, "js/site-effects.js"), "utf8");
+  const serviceWorker = fs.readFileSync(path.join(root, "service-worker.js"), "utf8");
+  assert.match(html, /id="site-effect-overlay"/);
+  assert.match(html, /data-admin-section="effects"/);
+  assert.match(html, /data-setting="seasonalEffects"/);
+  assert.match(app, /moviex-effects-setting/);
+  assert.match(app, /\/admin\/site-effects/);
+  assert.match(server, /siteEffects: SITE_EFFECTS/);
+  assert.match(effect, /requestFullscreen/);
+  assert.match(effect, /seasonalEffects/);
+  assert.doesNotMatch(effect, /moviex-seasonal-effect-shown/);
+  assert.match(effect, /window\.addEventListener\("pageshow"/);
+  assert.match(serviceWorker, /js\/site-effects\.js/);
+});
+
+test("logout asks for confirmation and API JSON failures report HTML responses safely", () => {
+  const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const publicApi = fs.readFileSync(path.join(root, "js/public-api.js"), "utf8");
+  assert.match(app, /window\.confirm\("Biztosan ki szeretnél jelentkezni\?"\)/);
+  assert.match(app, /A kiszolgáló HTML-oldalt adott vissza az API-válasz helyett/);
+  assert.match(publicApi, /A kiszolgáló HTML-oldalt adott vissza az API-válasz helyett/);
+});
+
 test("parent app accepts local video positions and sends them to activity", () => {
   const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
   assert.match(app, /moviex-local-video-position/);
@@ -581,4 +608,162 @@ test("frontend wires account settings, reviews, shared lists and admin actions",
   assert.match(app, /data-admin-user-delete/);
   assert.match(css, /\.dialog-reviews\s*\{/);
   assert.match(css, /\.shared-list-item\s*\{/);
+});
+
+test("provider browsing, admin diagnostics and enhanced screen sharing are wired", () => {
+  const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const css = fs.readFileSync(path.join(root, "styles.css"), "utf8");
+  const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
+  const screenShareServer = fs.readFileSync(path.join(root, "screen-share.js"), "utf8");
+  const screenShareClient = fs.readFileSync(path.join(root, "js", "screen-share.js"), "utf8");
+
+  assert.match(server, /TMDB_WATCH_REGION/);
+  assert.match(server, /function normalizeProviderList\(/);
+  assert.match(server, /app\.get\("\/api\/providers", async/);
+  assert.match(server, /app\.get\("\/api\/providers\/:providerId\/titles", async/);
+  assert.match(server, /with_watch_providers: String\(providerId\)/);
+  assert.match(server, /watch_region: WATCH_REGION/);
+  assert.match(server, /app\.get\("\/api\/admin\/diagnostics", requireAdmin/);
+  assert.match(server, /screenShareRouter\.getStats/);
+  assert.match(server, /tmdbConfigured: Boolean\(TMDB_ACCESS_TOKEN\)/);
+  assert.match(server, /id: Number\.isSafeInteger\(Number\(provider\.provider_id\)\)/);
+  assert.match(screenShareServer, /function parseIceUrlList\(/);
+  assert.match(screenShareServer, /router\.get\("\/api\/screen-share\/config", requireAuth/);
+  assert.match(screenShareServer, /router\.getStats = getStats/);
+  assert.match(screenShareServer, /session\.audio = request\.body\?\.audio === true/);
+  assert.match(screenShareServer, /auto_accept/);
+  assert.match(screenShareServer, /auto_hide_indicator/);
+  assert.match(screenShareServer, /indicator_hide_seconds/);
+  assert.match(screenShareServer, /auto_content_only/);
+  assert.match(screenShareServer, /\/api\/screen-share\/requests\/:id\/call/);
+  assert.match(screenShareServer, /function callView\(session, side\)/);
+
+  const dbSource = fs.readFileSync(path.join(root, "db.js"), "utf8");
+  assert.match(dbSource, /auto_accept INTEGER NOT NULL DEFAULT 1/);
+  assert.match(dbSource, /auto_hide_indicator INTEGER NOT NULL DEFAULT 1/);
+  assert.match(dbSource, /indicator_hide_seconds INTEGER NOT NULL DEFAULT 4/);
+  assert.match(dbSource, /auto_content_only INTEGER NOT NULL DEFAULT 1/);
+  assert.match(dbSource, /auto_content_only TINYINT UNSIGNED NOT NULL DEFAULT 1/);
+  assert.match(dbSource, /ALTER TABLE screen_share_preferences ADD COLUMN auto_accept/);
+  assert.match(dbSource, /ALTER TABLE screen_share_preferences ADD COLUMN auto_content_only/);
+
+  assert.match(html, /id="provider-filter"/);
+  assert.match(html, /id="provider-browse-info"/);
+  assert.match(html, /id="screen-share-audio-toggle"/);
+  assert.match(html, /id="screen-share-viewer-stats"/);
+  assert.match(html, /id="screen-share-viewer-mute"/);
+  assert.match(html, /id="screen-share-viewer-fullscreen"/);
+  assert.match(html, /id="screen-share-viewer-pip"/);
+  assert.match(html, /id="screen-share-viewer-call"/);
+  assert.match(html, /id="screen-share-viewer-show-controls"/);
+  assert.match(html, /id="screen-share-call-dialog"/);
+  assert.match(html, /id="screen-share-call-bar"/);
+  assert.match(html, /id="screen-share-indicator-hide"/);
+  assert.match(html, /id="screen-share-restore"/);
+  assert.match(html, /id="account-screen-share-auto-accept"/);
+  assert.match(html, /id="account-screen-share-auto-hide"/);
+  assert.match(html, /id="account-screen-share-hide-seconds"/);
+  assert.match(html, /id="account-screen-share-auto-content"/);
+  assert.match(html, /id="admin-tmdb-health"/);
+  assert.match(html, /id="admin-region-health"/);
+  assert.match(html, /id="admin-database-health"/);
+  assert.match(html, /id="admin-screen-share-health"/);
+
+  assert.match(app, /async function loadProviderOptions\(/);
+  assert.match(app, /async function loadProviderTitles\(/);
+  assert.match(app, /function renderProviderBrowseInfo\(/);
+  assert.match(app, /function isProviderBrowseActive\(/);
+  assert.match(app, /function syncProviderSelect\(/);
+  assert.match(app, /data-provider-link/);
+  assert.match(app, /chip\.dataset\.providerLink = String\(providerId\)/);
+  assert.match(app, /provider: providerFilter/);
+  assert.match(app, /async function refreshAdminDiagnostics\(/);
+  assert.match(app, /requestApi\("\/admin\/diagnostics"\)/);
+  assert.match(screenShareClient, /\/screen-share\/config/);
+  assert.match(screenShareClient, /function captureDisplay\(wantsAudio\)/);
+  assert.match(screenShareClient, /function updateViewerStats\(item\)/);
+
+  assert.match(screenShareClient, /loadIceConfig/);
+  assert.match(screenShareClient, /iceGatheringState !== "complete"/);
+  assert.match(screenShareClient, /audio: wantsAudio/);
+  assert.match(screenShareClient, /requestFullscreen/);
+  assert.match(screenShareClient, /updateViewerStats/);
+  assert.match(screenShareClient, /function beginShare\(/);
+  assert.match(screenShareClient, /function scheduleIndicatorHide\(/);
+  assert.match(screenShareClient, /function setViewerContentOnly\(/);
+  assert.match(screenShareClient, /function startVoiceCall\(/);
+  assert.match(screenShareClient, /function acceptIncomingCall\(/);
+  assert.match(screenShareClient, /function handleCallState\(/);
+  assert.match(screenShareClient, /requestPictureInPicture/);
+  assert.match(screenShareClient, /autoContentOnly/);
+  assert.match(css, /\.provider-browse-summary\s*\{/);
+  assert.match(css, /\.screen-share-viewer-controls\s*\{/);
+  assert.match(css, /\.screen-share-audio-toggle\s*\{/);
+  assert.match(css, /\.screen-share-restore\s*\{/);
+  assert.match(css, /\.screen-share-call-bar\s*\{/);
+  assert.match(css, /#screen-share-viewer\.is-content-only\s*\{/);
+  assert.match(css, /\.admin-diagnostics\s*\{/);
+});
+
+test("MySQL backup tools and admin panel filters are wired", () => {
+  const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const css = fs.readFileSync(path.join(root, "styles.css"), "utf8");
+  const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
+  const backupManager = fs.readFileSync(path.join(root, "mysql-backup.js"), "utf8");
+  const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+
+  assert.match(server, /app\.post\("\/api\/admin\/mysql-backups\/verify", requireAdmin/);
+  assert.match(server, /app\.delete\("\/api\/admin\/mysql-backups\/:name", requireAdmin/);
+  assert.match(server, /app\.get\("\/api\/admin\/mysql-backups\/:name\/download", requireAdmin/);
+  assert.match(server, /mysqlBackup\.deleteBackup/);
+  assert.match(server, /mysqlBackup\.verifyBackup/);
+  assert.match(server, /mysqlBackup\.getBackup/);
+  assert.match(server, /backup_in_progress/);
+  assert.match(server, /Content-Disposition/);
+  assert.match(server, /backupCount/);
+  assert.match(server, /nodeVersion: process\.version/);
+  assert.match(server, /lastBackupSizeBytes/);
+  assert.match(server, /createReadStream/);
+  assert.match(backupManager, /async function verifyBackup\(/);
+  assert.match(backupManager, /async function deleteBackup\(/);
+  assert.match(backupManager, /async function getBackup\(/);
+  assert.match(backupManager, /function backupError\(/);
+  assert.match(backupManager, /state\.lastError/);
+  assert.match(backupManager, /checksum: sha256\(sql\)/);
+  assert.match(backupManager, /mysql-backup-dump/);
+  assert.match(backupManager, /mysql_backup_driver_fallback/);
+  assert.match(backupManager, /isMissingExecutable/);
+  assert.match(server, /mysqlBackup\.getBackup/);
+  assert.match(packageJson.scripts.build, /mysql-backup\.js/);
+  assert.match(packageJson.scripts.build, /mysql-backup-dump\.js/);
+
+  assert.match(html, /id="admin-backup-health"/);
+  assert.match(html, /id="mysql-backup-last"/);
+  assert.match(html, /id="mysql-backup-next"/);
+  assert.match(html, /id="mysql-backup-total"/);
+  assert.match(html, /id="mysql-backup-count"/);
+  assert.match(html, /id="mysql-backup-last-error"/);
+  assert.match(html, /id="admin-request-search"/);
+  assert.match(html, /id="admin-request-status-filter"/);
+  assert.match(html, /id="admin-request-count"/);
+  assert.match(html, /id="admin-review-rating-filter"/);
+  assert.match(html, /id="admin-review-count"/);
+  assert.match(html, /id="admin-audit-search"/);
+  assert.match(html, /id="admin-audit-count"/);
+
+  assert.match(app, /function formatBackupBytes\(/);
+  assert.match(app, /function formatBackupDate\(/);
+  assert.match(app, /\/admin\/mysql-backups\/verify/);
+  assert.match(app, /method: "DELETE"/);
+  assert.match(app, /admin-backup-actions/);
+  assert.match(app, /function renderAdminRequests\(/);
+  assert.match(app, /function renderAdminReviews\(/);
+  assert.match(app, /admin-review-rating-filter/);
+  assert.match(app, /admin-request-status-filter/);
+  assert.match(app, /admin-audit-search/);
+  assert.match(app, /"mysql_backup\.delete":/);
+  assert.match(css, /\.admin-backup-actions\s*\{/);
+  assert.match(css, /\.admin-backup-row\s*\{/);
 });

@@ -272,7 +272,11 @@ const db = {
         );
         CREATE TABLE IF NOT EXISTS screen_share_preferences (
           user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+          auto_accept INTEGER NOT NULL DEFAULT 1 CHECK (auto_accept IN (0, 1)),
+          auto_hide_indicator INTEGER NOT NULL DEFAULT 1 CHECK (auto_hide_indicator IN (0, 1)),
+          indicator_hide_seconds INTEGER NOT NULL DEFAULT 4,
+          auto_content_only INTEGER NOT NULL DEFAULT 1 CHECK (auto_content_only IN (0, 1))
         );
         CREATE TABLE IF NOT EXISTS activity_events (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -335,6 +339,19 @@ const db = {
       }
       if (!userColumns.has("email_notifications")) {
         sqlite.exec("ALTER TABLE users ADD COLUMN email_notifications INTEGER NOT NULL DEFAULT 1");
+      }
+      const screenShareColumns = new Set(sqlite.pragma("table_info(screen_share_preferences)").map((column) => column.name));
+      if (!screenShareColumns.has("auto_accept")) {
+        sqlite.exec("ALTER TABLE screen_share_preferences ADD COLUMN auto_accept INTEGER NOT NULL DEFAULT 1");
+      }
+      if (!screenShareColumns.has("auto_hide_indicator")) {
+        sqlite.exec("ALTER TABLE screen_share_preferences ADD COLUMN auto_hide_indicator INTEGER NOT NULL DEFAULT 1");
+      }
+      if (!screenShareColumns.has("indicator_hide_seconds")) {
+        sqlite.exec("ALTER TABLE screen_share_preferences ADD COLUMN indicator_hide_seconds INTEGER NOT NULL DEFAULT 4");
+      }
+      if (!screenShareColumns.has("auto_content_only")) {
+        sqlite.exec("ALTER TABLE screen_share_preferences ADD COLUMN auto_content_only INTEGER NOT NULL DEFAULT 1");
       }
       const pairingColumns = new Set(sqlite.pragma("table_info(device_pairings)").map((column) => column.name));
       if (!pairingColumns.has("device_id")) {
@@ -720,9 +737,27 @@ const db = {
       CREATE TABLE IF NOT EXISTS screen_share_preferences (
         user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
         enabled TINYINT UNSIGNED NOT NULL DEFAULT 1,
+        auto_accept TINYINT UNSIGNED NOT NULL DEFAULT 1,
+        auto_hide_indicator TINYINT UNSIGNED NOT NULL DEFAULT 1,
+        indicator_hide_seconds SMALLINT UNSIGNED NOT NULL DEFAULT 4,
+        auto_content_only TINYINT UNSIGNED NOT NULL DEFAULT 1,
         CONSTRAINT screen_share_preferences_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+    const [screenShareColumns] = await pool.query("SHOW COLUMNS FROM screen_share_preferences");
+    const screenShareColumnNames = new Set(screenShareColumns.map((column) => column.Field));
+    if (!screenShareColumnNames.has("auto_accept")) {
+      await pool.query("ALTER TABLE screen_share_preferences ADD COLUMN auto_accept TINYINT UNSIGNED NOT NULL DEFAULT 1 AFTER enabled");
+    }
+    if (!screenShareColumnNames.has("auto_hide_indicator")) {
+      await pool.query("ALTER TABLE screen_share_preferences ADD COLUMN auto_hide_indicator TINYINT UNSIGNED NOT NULL DEFAULT 1 AFTER auto_accept");
+    }
+    if (!screenShareColumnNames.has("indicator_hide_seconds")) {
+      await pool.query("ALTER TABLE screen_share_preferences ADD COLUMN indicator_hide_seconds SMALLINT UNSIGNED NOT NULL DEFAULT 4 AFTER auto_hide_indicator");
+    }
+    if (!screenShareColumnNames.has("auto_content_only")) {
+      await pool.query("ALTER TABLE screen_share_preferences ADD COLUMN auto_content_only TINYINT UNSIGNED NOT NULL DEFAULT 1 AFTER indicator_hide_seconds");
+    }
     await pool.query(`
       CREATE TABLE IF NOT EXISTS activity_events (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
