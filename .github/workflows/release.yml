@@ -90,6 +90,29 @@ jobs:
           print(f"Release version {expected} is consistent.")
           PY
 
+      - name: Reject conflicting mobile-only options
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          ANDROID_ONLY: ${{ inputs.android_only }}
+          IOS_ONLY: ${{ inputs.ios_only }}
+        run: |
+          if [[ "$ANDROID_ONLY" == "true" && "$IOS_ONLY" == "true" ]]; then
+            echo "Choose either Android-only or iOS-only, not both." >&2
+            exit 1
+          fi
+
+      - name: Reject immutable release rebuilds
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          release="$(gh release view "$RELEASE_TAG" --json isImmutable)"
+          echo "$release" | jq -e '.isImmutable == false' >/dev/null || {
+            echo "Published immutable releases cannot be rebuilt. Create a new version and tag." >&2
+            exit 1
+          }
+
       - name: Check Rust formatting and tests
         run: |
           cargo fmt --manifest-path APP/Cargo.toml -- --check
@@ -169,7 +192,7 @@ jobs:
             MovieX Connect installers for Windows, macOS, and Linux.
             A signed Android TV-compatible APK and an Ad Hoc iPhone IPA are included when their
             release variables and signing secrets are configured.
-          releaseDraft: false
+          releaseDraft: true
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
@@ -188,7 +211,7 @@ jobs:
             MovieX Connect installers for Windows, macOS, and Linux.
             A signed Android TV-compatible APK and an Ad Hoc iPhone IPA are included when their
             release variables and signing secrets are configured.
-          releaseDraft: false
+          releaseDraft: true
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
@@ -207,7 +230,7 @@ jobs:
             MovieX Connect installers for Windows, macOS, and Linux.
             A signed Android TV-compatible APK and an Ad Hoc iPhone IPA are included when their
             release variables and signing secrets are configured.
-          releaseDraft: false
+          releaseDraft: true
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
@@ -299,8 +322,11 @@ jobs:
           tauriScript: cargo tauri
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: "MovieX Connect ${{ env.RELEASE_TAG }}"
-          releaseBody: "MovieX Connect mobile packages."
-          releaseDraft: false
+          releaseBody: |
+            MovieX Connect installers for Windows, macOS, and Linux.
+            A signed Android TV-compatible APK and an Ad Hoc iPhone IPA are included when their
+            release variables and signing secrets are configured.
+          releaseDraft: true
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
@@ -350,8 +376,11 @@ jobs:
           tauriScript: cargo tauri
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: "MovieX Connect ${{ env.RELEASE_TAG }}"
-          releaseBody: "MovieX Connect iPhone package."
-          releaseDraft: false
+          releaseBody: |
+            MovieX Connect installers for Windows, macOS, and Linux.
+            A signed Android TV-compatible APK and an Ad Hoc iPhone IPA are included when their
+            release variables and signing secrets are configured.
+          releaseDraft: true
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
@@ -401,3 +430,52 @@ jobs:
               plistlib.dump(manifest, output, fmt=plistlib.FMT_XML, sort_keys=False)
           PY
           gh release upload "$RELEASE_TAG" moviex-connect-ios.plist --clobber
+
+  publish-release:
+    name: Publish immutable release
+    needs:
+      - validate
+      - release-desktop
+      - release-android
+      - release-ios
+    if: >-
+      ${{
+        always() &&
+        needs.validate.result == 'success' &&
+        (
+          (
+            inputs.android_only &&
+            !inputs.ios_only &&
+            needs.release-android.result == 'success'
+          ) ||
+          (
+            inputs.ios_only &&
+            !inputs.android_only &&
+            needs.release-ios.result == 'success'
+          ) ||
+          (
+            !inputs.android_only &&
+            !inputs.ios_only &&
+            needs.release-desktop.result == 'success' &&
+            (needs.release-android.result == 'success' || needs.release-android.result == 'skipped') &&
+            (needs.release-ios.result == 'success' || needs.release-ios.result == 'skipped')
+          )
+        )
+      }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Verify draft release has assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          release="$(gh release view "$RELEASE_TAG" --json isDraft,assets)"
+          echo "$release" | jq -e '.isDraft == true and (.assets | length > 0)' >/dev/null
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: gh release edit "$RELEASE_TAG" --draft=false
