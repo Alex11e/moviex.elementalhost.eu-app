@@ -51,6 +51,35 @@ if errorlevel 1 (
     exit /b 1
 )
 
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%VSWHERE%" (
+    echo Visual Studio Build Tools with the C++ workload and Windows SDK are required.
+    echo Install Visual Studio Build Tools with the "Desktop development with C++" workload.
+    exit /b 1
+)
+set "VSINSTALL="
+for /f "usebackq tokens=*" %%I in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
+if not defined VSINSTALL (
+    echo Visual Studio Build Tools with the C++ workload and Windows SDK are required.
+    echo Install Visual Studio Build Tools with the "Desktop development with C++" workload.
+    exit /b 1
+)
+call "%VSINSTALL%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 >nul
+if errorlevel 1 (
+    echo Could not initialize the Visual Studio C++ build environment.
+    exit /b 1
+)
+where link.exe >nul 2>&1
+if errorlevel 1 (
+    echo The Visual Studio C++ linker link.exe is unavailable.
+    exit /b 1
+)
+where rc.exe >nul 2>&1
+if errorlevel 1 (
+    echo The Windows SDK resource compiler rc.exe is unavailable.
+    exit /b 1
+)
+
 pushd "%~dp0.." >nul 2>&1
 if errorlevel 1 (
     echo Could not open the repository folder containing APP.

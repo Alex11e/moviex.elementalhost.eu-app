@@ -1013,9 +1013,9 @@ pub(crate) async fn api_search_message_users(
     if !(2..=40).contains(&query.encode_utf16().count()) {
         return Err("Adj meg legalább két karaktert a név kereséséhez.".to_owned());
     }
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    serializer.append_pair("q", query);
-    let encoded_query = serializer.finish();
+    let encoded_query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("q", query)
+        .finish();
     authenticated_request(
         &state,
         Method::GET,
