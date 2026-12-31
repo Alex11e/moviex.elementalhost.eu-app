@@ -53,7 +53,8 @@ function publicVideo(row) {
 }
 
 module.exports = function createLocalVideosRouter({
-  db, requireAuth, requireAdmin, logServerEvent, safeLogErrorMessage, recordAdminAudit, clearRequestBodyTimeout
+  db, requireAuth, requireAdmin, logServerEvent, safeLogErrorMessage, recordAdminAudit, clearRequestBodyTimeout,
+  mediaTicket
 }) {
   const router = express.Router();
   const activeUploads = new Set();
@@ -368,6 +369,23 @@ module.exports = function createLocalVideosRouter({
     }
   });
 
+  router.post("/api/local-videos/:id/playback-ticket", requireAuth, async (request, response, next) => {
+    const { id } = request.params;
+    if (!idPattern.test(id)) return response.status(404).json({ message: "A videó nem található." });
+    try {
+      const video = await db.get("SELECT id FROM uploaded_videos WHERE id = ?", [id]);
+      if (!video) return response.status(404).json({ message: "A videó nem található." });
+      const issued = mediaTicket.issue(request.user.id, id);
+      response.status(201).json({
+        ...issued,
+        videoId: id,
+        playerPath: `/player?v=${encodeURIComponent(id)}&ticket=${encodeURIComponent(issued.ticket)}`
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.get("/player", async (request, response, next) => {
     response.set("Cache-Control", "no-store");
     if (!request.user) {
@@ -375,15 +393,19 @@ module.exports = function createLocalVideosRouter({
     }
     const id = typeof request.query.v === "string" ? request.query.v : "";
     if (!idPattern.test(id)) return response.status(404).send("A videó nem található.");
+    const ticket = typeof request.query.ticket === "string" &&
+      /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(request.query.ticket)
+      ? request.query.ticket : "";
+    const ticketQuery = ticket ? `?ticket=${encodeURIComponent(ticket)}` : "";
     try {
       const video = await db.get("SELECT id, extension FROM uploaded_videos WHERE id = ?", [id]);
       if (!video) return response.status(404).send("A videó nem található.");
       if (video.extension === ".mkv") {
         response.set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; media-src 'self' blob:; style-src 'unsafe-inline'; frame-ancestors *; base-uri 'none'; form-action 'none'");
-        return response.type("html").send(`<!doctype html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MovieX lejátszó</title><style>html,body{height:100%;margin:0;background:#000;color:#fff;font-family:sans-serif}body{display:grid;place-items:center}video{width:100%;height:100%;max-height:100vh}#status{position:absolute;bottom:4em;left:1em;right:1em;padding:.5em;background:#222d}#status[hidden]{display:none}</style><script defer src="/vendor/hls.min.js"></script><script defer src="/js/local-video-player.js"></script></head><body><video id="video" controls playsinline preload="metadata"></video><p id="status" role="status">Az MKV lejátszásának előkészítése…</p></body></html>`);
+        return response.type("html").send(`<!doctype html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MovieX lejátszó</title><style>html,body{height:100%;margin:0;background:#000;color:#fff;font-family:sans-serif}body{display:grid;place-items:center}video{width:100%;height:100%;max-height:100vh}#status{position:absolute;bottom:4em;left:1em;right:1em;padding:.5em;background:#222d}#status[hidden]{display:none}</style><script defer src="/vendor/hls.min.js"></script><script defer src="/js/local-video-player.js"></script></head><body><video id="video" data-ticket="${ticket}" controls playsinline preload="metadata"></video><p id="status" role="status">Az MKV lejátszásának előkészítése…</p></body></html>`);
       }
-      response.set("Content-Security-Policy", "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors *; base-uri 'none'; form-action 'none'");
-      response.type("html").send(`<!doctype html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MovieX lejátszó</title><style>html,body{height:100%;margin:0;background:#000}body{display:grid;place-items:center}video{width:100%;height:100%;max-height:100vh}</style></head><body><video controls playsinline preload="metadata" src="/local-video/${id}">A böngésződ nem támogatja a videólejátszást.</video></body></html>`);
+      response.set("Content-Security-Policy", "default-src 'none'; script-src 'self'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors *; base-uri 'none'; form-action 'none'");
+      response.type("html").send(`<!doctype html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MovieX lejátszó</title><style>html,body{height:100%;margin:0;background:#000}body{display:grid;place-items:center}video{width:100%;height:100%;max-height:100vh}</style><script defer src="/js/local-video-player.js"></script></head><body><video id="video" data-mode="direct" controls playsinline preload="metadata" src="/local-video/${id}${ticketQuery}">A böngésződ nem támogatja a videólejátszást.</video></body></html>`);
     } catch (error) {
       next(error);
     }

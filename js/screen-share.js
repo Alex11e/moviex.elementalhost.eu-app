@@ -38,6 +38,7 @@
   const prefAutoHide = document.querySelector("#account-screen-share-auto-hide");
   const prefHideSeconds = document.querySelector("#account-screen-share-hide-seconds");
   const prefAutoContent = document.querySelector("#account-screen-share-auto-content");
+  const prefAutoFullscreen = document.querySelector("#account-screen-share-auto-fullscreen");
   const prefSubmit = document.querySelector("#account-screen-share-submit");
   const prefError = document.querySelector("#account-screen-share-error");
   const prefStatus = document.querySelector("#account-screen-share-status");
@@ -47,7 +48,8 @@
   const hex = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
   const clientId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   const defaultPreferences = {
-    enabled: true, autoAccept: true, autoHideIndicator: true, indicatorHideSeconds: 4, autoContentOnly: true
+    enabled: true, autoAccept: true, autoHideIndicator: true, indicatorHideSeconds: 4,
+    autoContentOnly: true, autoFullscreen: true
   };
   const minHideSeconds = 2;
   const maxHideSeconds = 60;
@@ -74,6 +76,9 @@
   let callStarting = false;
   let callPollTimer = null;
   let viewerContentOnly = false;
+  let viewerGestureArmed = false;
+  let viewerPlaybackBlocked = false;
+  let viewerAutoFullscreenAttempted = false;
 
   function setText(element, message) {
     if (!element) return;
@@ -105,11 +110,13 @@
       autoHideIndicator: value?.autoHideIndicator !== false,
       indicatorHideSeconds: Number.isInteger(seconds) && seconds >= minHideSeconds &&
         seconds <= maxHideSeconds ? seconds : defaultPreferences.indicatorHideSeconds,
-      autoContentOnly: value?.autoContentOnly !== false
+      autoContentOnly: value?.autoContentOnly !== false,
+      autoFullscreen: value?.autoFullscreen !== false
     };
   }
   function setPreferenceInputsDisabled(disabled) {
-    for (const input of [prefCheckbox, prefAutoAccept, prefAutoHide, prefHideSeconds, prefAutoContent, prefSubmit]) {
+    for (const input of [prefCheckbox, prefAutoAccept, prefAutoHide, prefHideSeconds, prefAutoContent,
+      prefAutoFullscreen, prefSubmit]) {
       if (input) input.disabled = disabled;
     }
   }
@@ -119,6 +126,7 @@
     if (prefAutoHide) prefAutoHide.checked = preferences.autoHideIndicator;
     if (prefHideSeconds) prefHideSeconds.value = String(preferences.indicatorHideSeconds);
     if (prefAutoContent) prefAutoContent.checked = preferences.autoContentOnly;
+    if (prefAutoFullscreen) prefAutoFullscreen.checked = preferences.autoFullscreen;
   }
   function clearIndicatorHide() {
     if (indicatorHideTimer !== null) {
@@ -172,6 +180,74 @@
       viewerShowControls.hidden = !viewerContentOnly;
       viewerShowControls.textContent = "Vezérlők megjelenítése";
     }
+  }
+  function disarmViewerGestureUnlock() {
+    if (!viewerGestureArmed) return;
+    viewerGestureArmed = false;
+    document.removeEventListener("pointerdown", unlockViewerGesture);
+    document.removeEventListener("keydown", unlockViewerGesture);
+  }
+  function armViewerGestureUnlock() {
+    if (viewerGestureArmed) return;
+    viewerGestureArmed = true;
+    document.addEventListener("pointerdown", unlockViewerGesture);
+    document.addEventListener("keydown", unlockViewerGesture);
+  }
+  function unlockViewerGesture() {
+    disarmViewerGestureUnlock();
+    if (session?.side === "admin" && remoteVideo?.srcObject) {
+      viewerPlaybackBlocked = false;
+      remoteVideo.muted = false;
+      try {
+        const played = remoteVideo.play?.();
+        if (played?.catch) played.catch(() => {});
+      } catch (error) {
+        console.warn("A megosztott hang lejátszása nem sikerült:", error.message);
+      }
+    }
+    if (preferences.autoFullscreen && session?.side === "admin" && remoteVideo?.srcObject &&
+        !document.fullscreenElement && typeof remoteVideo?.requestFullscreen === "function") {
+      try {
+        const requested = remoteVideo.requestFullscreen();
+        if (requested?.catch) requested.catch(() => {});
+      } catch {
+        // Fullscreen remains available from the viewer button.
+      }
+    }
+    syncViewerControls();
+  }
+  function startViewerMediaAutomatically() {
+    if (session?.side !== "admin" || !remoteVideo?.srcObject) return;
+    remoteVideo.muted = false;
+    try {
+      const played = remoteVideo.play?.();
+      if (played?.catch) {
+        played.catch(() => {
+          viewerPlaybackBlocked = true;
+          armViewerGestureUnlock();
+        });
+      }
+    } catch (error) {
+      viewerPlaybackBlocked = true;
+      armViewerGestureUnlock();
+      console.warn("A megosztott hang automatikus indítása nem sikerült:", error.message);
+    }
+    if (preferences.autoFullscreen && !viewerAutoFullscreenAttempted && !document.fullscreenElement &&
+        typeof remoteVideo?.requestFullscreen === "function") {
+      viewerAutoFullscreenAttempted = true;
+      try {
+        const requested = remoteVideo.requestFullscreen();
+        if (requested?.catch) {
+          requested.catch(() => {
+            armViewerGestureUnlock();
+            showToast("A teljes képernyős nézet a megosztott kép megérintésével nyílik meg.");
+          });
+        }
+      } catch {
+        armViewerGestureUnlock();
+      }
+    }
+    syncViewerControls();
   }
   function syncViewerControls() {
     if (viewerMute) {
@@ -305,6 +381,9 @@
     } else {
       remoteVideo.srcObject = null;
       remoteVideo.muted = false;
+      viewerAutoFullscreenAttempted = false;
+      viewerPlaybackBlocked = false;
+      disarmViewerGestureUnlock();
       if (viewerStats) {
         viewerStats.textContent = "";
         viewerStats.hidden = true;
@@ -413,6 +492,8 @@
         if (stream) {
           remoteVideo.srcObject = stream;
           remoteVideo.muted = false;
+          viewerAutoFullscreenAttempted = false;
+          startViewerMediaAutomatically();
           syncViewerControls();
         }
       });
@@ -973,6 +1054,9 @@
     try {
       const result = await api("/screen-share/requests", "POST", { userId: Number(select.value), clientId });
       if (!user || user.id !== userId) return;
+      viewerAutoFullscreenAttempted = false;
+      viewerPlaybackBlocked = false;
+      disarmViewerGestureUnlock();
       session = { id: result.id, side: "admin", pc: null, audio: false, connected: false };
       viewerStatus.textContent = "Várakozás a felhasználó jóváhagyására…";
       if (viewerStats) {
@@ -1023,11 +1107,12 @@
     }
   });
   viewerShowControls?.addEventListener("click", () => setViewerContentOnly(false));
-  viewerMute?.addEventListener("click", () => {
+  function toggleViewerMute() {
+    if (!remoteVideo?.srcObject) return;
     remoteVideo.muted = !remoteVideo.muted;
     syncViewerControls();
-  });
-  viewerFullscreen?.addEventListener("click", async () => {
+  }
+  async function toggleViewerFullscreen() {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else if (typeof remoteVideo?.requestFullscreen === "function") await remoteVideo.requestFullscreen();
@@ -1036,8 +1121,8 @@
       showToast(`A teljes képernyő nem nyitható meg: ${error.message}`);
     }
     syncViewerControls();
-  });
-  viewerPip?.addEventListener("click", async () => {
+  }
+  async function toggleViewerPip() {
     try {
       if (document.pictureInPictureElement) await document.exitPictureInPicture?.();
       else if (typeof remoteVideo?.requestPictureInPicture === "function") {
@@ -1049,6 +1134,25 @@
       showToast(`A kép a képben mód nem nyitható meg: ${error.message}`);
     }
     syncViewerControls();
+  }
+  viewerMute?.addEventListener("click", toggleViewerMute);
+  viewerFullscreen?.addEventListener("click", () => void toggleViewerFullscreen());
+  viewerPip?.addEventListener("click", () => void toggleViewerPip());
+  document.addEventListener("keydown", (event) => {
+    if (!viewer.open || session?.side !== "admin" || event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target;
+    if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
+    const key = String(event.key || "").toLowerCase();
+    if (key === "m" && remoteVideo?.srcObject) {
+      event.preventDefault?.();
+      toggleViewerMute();
+    } else if (key === "f") {
+      event.preventDefault?.();
+      void toggleViewerFullscreen();
+    } else if (key === "p") {
+      event.preventDefault?.();
+      void toggleViewerPip();
+    }
   });
   viewerCall?.addEventListener("click", () => startVoiceCall());
   indicatorCall?.addEventListener("click", () => startVoiceCall());
@@ -1080,13 +1184,16 @@
     const autoAccept = Boolean(prefAutoAccept?.checked);
     const autoHideIndicator = Boolean(prefAutoHide?.checked);
     const autoContentOnly = Boolean(prefAutoContent?.checked);
+    const autoFullscreen = prefAutoFullscreen ? Boolean(prefAutoFullscreen.checked) : true;
     const indicatorHideSeconds = Number(prefHideSeconds?.value);
     if (!Number.isInteger(indicatorHideSeconds) || indicatorHideSeconds < minHideSeconds ||
         indicatorHideSeconds > maxHideSeconds) {
       setText(prefError, `Az automatikus elrejtés ideje ${minHideSeconds} és ${maxHideSeconds} másodperc között legyen.`);
       return;
     }
-    const submitted = { enabled, autoAccept, autoHideIndicator, indicatorHideSeconds, autoContentOnly };
+    const submitted = {
+      enabled, autoAccept, autoHideIndicator, indicatorHideSeconds, autoContentOnly, autoFullscreen
+    };
     setPreferenceInputsDisabled(true);
     setText(prefError, "");
     if (!enabled && session?.side === "target") await stopCurrent("A képernyőmegosztást leállítottad.");
@@ -1129,7 +1236,13 @@
     stopLocal(item);
     fetch(`${API_BASE}/screen-share/requests/${encodeURIComponent(item.id)}/close`, {
       method: "POST", credentials: "same-origin", keepalive: true,
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clientId })
+      headers: {
+        "Content-Type": "application/json",
+        ...(typeof location !== "undefined" && /^\/tv\/?$/.test(location.pathname || "")
+          ? { "X-MovieX-Client": "tv" }
+          : {})
+      },
+      body: JSON.stringify({ clientId })
     }).catch((error) => console.warn("A megosztás lezárása nem sikerült:", error.message));
   });
   window.moviexScreenShare = { setUser, loadPreference, updateRequestButton };

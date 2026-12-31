@@ -49,6 +49,7 @@
         <button type="button" id="site-effect-close" class="site-effect-close" aria-label="Effekt bezárása">×</button>
       </div>
     </div>
+    <canvas id="site-effect-ambient" class="site-effect-ambient" aria-hidden="true" hidden></canvas>
     <div id="tv-cursor" aria-hidden="true" popover="manual" hidden></div>
     <div id="scroll-progress" aria-hidden="true"></div>
     <button id="back-to-top" type="button" aria-label="Vissza az oldal tetejére" hidden>↑</button>
@@ -400,6 +401,7 @@
           <button class="button button-quiet" id="screen-share-viewer-call" type="button" disabled>Hanghívás</button>
           <button class="button button-quiet" id="screen-share-viewer-close" type="button">Bezárás és leállítás</button>
         </div>
+        <p class="setting-footnote screen-share-shortcuts">Billentyűk a nézetben: M némítás, F teljes képernyő, P kép a képben.</p>
       </div>
     </dialog>
     <dialog id="screen-share-call-dialog" class="settings-dialog" aria-labelledby="screen-share-call-title">
@@ -694,7 +696,7 @@
         </section>
         <section class="settings-panel" data-settings-panel="appearance" hidden>
           <label class="setting-row"><span><strong>Nagyobb kontraszt</strong><small>Erősebb szöveg- és fókuszjelölés.</small></span><input type="checkbox" data-setting="highContrast"></label>
-          <label class="setting-row"><span><strong>Ünnepi effektek</strong><small>Automatikus ünnepi átvezető és hang az admin által engedélyezett időszakban.</small></span><input type="checkbox" data-setting="seasonalEffects"></label>
+          <label class="setting-row"><span><strong>Ünnepi effektek</strong><small>Ünnepi átvezető, hang és főoldali díszítőeffekt az admin által engedélyezett időszakban.</small></span><input type="checkbox" data-setting="seasonalEffects"></label>
           <div class="setting-row setting-theme-row"><span><strong>Válassz témát</strong><small>Állítsd be a kiemelőszínt.</small></span>
             <div class="theme-options" role="group" aria-label="Témaszín">
               <button type="button" data-theme="#c5f36b" aria-label="Zöld téma"></button>
@@ -794,6 +796,7 @@
                   <input type="number" id="account-screen-share-hide-seconds" min="2" max="60" step="1" value="4" disabled>
                 </label>
                 <label class="account-checkbox"><input type="checkbox" id="account-screen-share-auto-content" disabled><span>Megtekintéskor automatikusan csak a megosztott képernyő látszódjon</span></label>
+                <label class="account-checkbox"><input type="checkbox" id="account-screen-share-auto-fullscreen" disabled><span>Megtekintéskor automatikusan teljes képernyőn és hanggal induljon</span></label>
                 <p class="form-error" id="account-screen-share-error" role="alert" hidden></p>
                 <p class="setting-footnote account-status" id="account-screen-share-status" role="status" hidden></p>
                 <button class="button button-quiet" id="account-screen-share-submit" type="submit" disabled>Beállítás mentése</button>
@@ -1172,7 +1175,7 @@
               <div>
                 <p class="eyebrow">ÜNNEPI ATMOSZFÉRA</p>
                 <h3>Ünnepi effektek</h3>
-                <p>Teljes képernyős átvezető automatikus indítása, hanggal és felhasználói kikapcsolhatósággal.</p>
+                <p>Teljes képernyős átvezető és folyamatos főoldali díszítőeffekt mindenkinek, hanggal, előnézettel és felhasználói kikapcsolhatósággal.</p>
               </div>
             </header>
             <form id="site-effects-form" class="site-effects-form">
@@ -1180,6 +1183,7 @@
               <label class="setting-row"><span><strong>Automatikus indítás</strong><small>Az effekt betöltéskor automatikusan induljon.</small></span><input id="site-effects-auto-start" type="checkbox"></label>
               <label class="setting-row"><span><strong>Hang</strong><small>Az effekthez rövid ünnepi dallam tartozzon.</small></span><input id="site-effects-sound" type="checkbox"></label>
               <label class="setting-row"><span><strong>Felhasználói kikapcsolás</strong><small>A látogatók kikapcsolhatják az effektet a saját beállításaikban.</small></span><input id="site-effects-user-disable" type="checkbox"></label>
+              <label class="setting-row"><span><strong>Folyamatos főoldali effekt</strong><small>A díszítő részecskék a főoldalon is láthatók maradnak, nem takarják el a tartalmat.</small></span><input id="site-effects-ambient" type="checkbox" checked></label>
               <label class="site-effects-field" for="site-effects-type"><span>Effekt típusa</span>
                 <select id="site-effects-type">
                   <option value="christmas">Karácsonyi</option>
@@ -1194,7 +1198,10 @@
               </label>
               <p class="form-error" id="site-effects-error" role="alert" hidden></p>
               <p class="setting-footnote" id="site-effects-status" role="status"></p>
-              <button type="submit" class="button button-primary">Effekt beállításainak mentése</button>
+              <div class="site-effects-actions">
+                <button type="submit" class="button button-primary">Effekt beállításainak mentése</button>
+                <button type="button" class="button button-quiet" id="site-effects-preview">Előnézet</button>
+              </div>
             </form>
           </section>
 

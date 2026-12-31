@@ -54,6 +54,7 @@ const WATCH_REGION = /^[A-Z]{2}$/.test(String(process.env.TMDB_WATCH_REGION || "
   ? String(process.env.TMDB_WATCH_REGION).trim().toUpperCase()
   : "HU";
 const SESSION_COOKIE = "moviex.sid";
+const TV_SESSION_COOKIE = "moviex.tvsid";
 const USER_SESSION_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_MAX_AGE = 365 * 24 * 60 * 60 * 1000;
 const DEVICE_SESSION_MAX_AGE = 365 * 24 * 60 * 60 * 1000;
@@ -76,6 +77,7 @@ const DEFAULT_SITE_EFFECTS = {
   effect: "christmas",
   sound: true,
   autoStart: true,
+  ambient: true,
   allowUserDisable: true,
   durationSeconds: 12
 };
@@ -90,6 +92,7 @@ function normalizeSiteEffects(value) {
     effect: allowedEffects.has(String(source.effect)) ? String(source.effect) : DEFAULT_SITE_EFFECTS.effect,
     sound: source.sound !== false,
     autoStart: source.autoStart !== false,
+    ambient: source.ambient !== false,
     allowUserDisable: source.allowUserDisable !== false,
     durationSeconds: Number.isFinite(durationSeconds)
       ? Math.min(60, Math.max(5, Math.round(durationSeconds)))
@@ -170,7 +173,7 @@ const STATIC_FILES = new Map([
   ["/js/library.js", "js/library.js"],
   ["/js/site-effects.js", "js/site-effects.js"],
   ["/js/search-history.js", "js/search-history.js"],
-  ["/js/list-backup.js", "js/list-backup.js"],
+  ["/js/list-backup.js", "APP/ui/list-backup.js"],
   ["/js/maintenance.js", "js/maintenance.js"],
   ["/js/site-announcements.js", "js/site-announcements.js"],
   ["/js/turnstile.js", "js/turnstile.js"],
@@ -939,15 +942,86 @@ function hashSessionToken(token) {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-function readSessionToken(request) {
+function readCookieValue(request, name) {
   const cookies = request.headers.cookie || "";
   for (const part of cookies.split(";")) {
     const separator = part.indexOf("=");
-    if (separator < 0 || part.slice(0, separator).trim() !== SESSION_COOKIE) continue;
+    if (separator < 0 || part.slice(0, separator).trim() !== name) continue;
     return part.slice(separator + 1).trim();
   }
   return "";
 }
+
+function isTvClientRequest(request) {
+  return request.headers?.["x-moviex-client"] === "tv" ||
+    /^\/tv(?:\/|$)/.test(request.path || "");
+}
+
+function readSessionCookie(request) {
+  const mainToken = readCookieValue(request, SESSION_COOKIE);
+  const tvToken = readCookieValue(request, TV_SESSION_COOKIE);
+  if (isTvClientRequest(request)) {
+    if (tvToken) return { token: tvToken, cookieName: TV_SESSION_COOKIE };
+    return { token: mainToken, cookieName: SESSION_COOKIE };
+  }
+  if (mainToken) return { token: mainToken, cookieName: SESSION_COOKIE };
+  return { token: tvToken, cookieName: TV_SESSION_COOKIE };
+}
+
+function readSessionToken(request) {
+  return readSessionCookie(request).token;
+}
+
+const MEDIA_TICKET_SECRET = (() => {
+  const configured = typeof process.env.MEDIA_TICKET_SECRET === "string"
+    ? process.env.MEDIA_TICKET_SECRET.trim() : "";
+  return configured.length >= 32 ? Buffer.from(configured) : crypto.randomBytes(32);
+})();
+const MEDIA_TICKET_TTL_MS = 15 * 60 * 1000;
+const MEDIA_TICKET_PATTERN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+function mediaTicketVideoIdForRequest(request) {
+  const path = request.path || "";
+  if (path === "/player") {
+    const id = typeof request.query?.v === "string" ? request.query.v : "";
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) ? id : "";
+  }
+  const match = /^\/(?:local-video|api\/local-videos)\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:\/|$)/.exec(path);
+  if (!match) return "";
+  if (path.startsWith("/api/local-videos/") && path !== `/api/local-videos/${match[1]}/transcode`) return "";
+  if (path.startsWith("/local-video/") && !/^\/local-video\/[0-9a-f-]{36}(?:\/hls\/(?:playlist\.m3u8|segment\/[0-9]+))?$/.test(path)) return "";
+  return match[1];
+}
+
+function issueMediaTicket(userId, videoId) {
+  const expiresAt = Date.now() + MEDIA_TICKET_TTL_MS;
+  const payload = Buffer.from(JSON.stringify({ v: videoId, u: userId, e: expiresAt })).toString("base64url");
+  const signature = crypto.createHmac("sha256", MEDIA_TICKET_SECRET).update(payload).digest("base64url");
+  return { ticket: `${payload}.${signature}`, expiresAt };
+}
+
+function verifyMediaTicket(ticket, videoId) {
+  if (typeof ticket !== "string" || !MEDIA_TICKET_PATTERN.test(ticket)) return null;
+  const separator = ticket.indexOf(".");
+  const payload = ticket.slice(0, separator);
+  const signature = ticket.slice(separator + 1);
+  const expected = crypto.createHmac("sha256", MEDIA_TICKET_SECRET).update(payload).digest("base64url");
+  const given = Buffer.from(signature);
+  const wanted = Buffer.from(expected);
+  if (given.length !== wanted.length || !crypto.timingSafeEqual(given, wanted)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (!parsed || parsed.v !== videoId || !Number.isSafeInteger(parsed.u) || parsed.u < 1 ||
+        !Number.isFinite(parsed.e) || parsed.e <= Date.now() || parsed.e > Date.now() + MEDIA_TICKET_TTL_MS + 60_000) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+const mediaTicket = { issue: issueMediaTicket, verify: verifyMediaTicket };
 
 function cookieOptions() {
   return {
@@ -962,7 +1036,7 @@ function sessionMaxAge(user) {
   return user.role === "admin" ? ADMIN_SESSION_MAX_AGE : USER_SESSION_MAX_AGE;
 }
 
-async function createSession(user, response) {
+async function createSession(user, response, request = null) {
   const token = crypto.randomBytes(32).toString("base64url");
   const maxAge = sessionMaxAge(user);
   const expiresAt = Date.now() + maxAge;
@@ -971,7 +1045,8 @@ async function createSession(user, response) {
     "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
     [hashSessionToken(token), user.id, expiresAt, new Date().toISOString()]
   );
-  response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+  const cookieName = request && isTvClientRequest(request) ? TV_SESSION_COOKIE : SESSION_COOKIE;
+  response.cookie(cookieName, token, { ...cookieOptions(), maxAge });
 }
 
 function webAuthnOrigin(request) {
@@ -1019,7 +1094,27 @@ function parseAuthenticatorTransports(value) {
 }
 
 app.use(async (request, response, next) => {
-  const token = readSessionToken(request);
+  const ticket = typeof request.query?.ticket === "string" ? request.query.ticket : "";
+  if (ticket) {
+    const videoId = mediaTicketVideoIdForRequest(request);
+    const verified = videoId ? verifyMediaTicket(ticket, videoId) : null;
+    if (verified) {
+      try {
+        const user = await db.get(
+          "SELECT id, email, role, display_name, email_notifications, created_at FROM users WHERE id = ?",
+          [verified.u]
+        );
+        if (user) request.user = publicUser(user);
+      } catch (error) {
+        return next(error);
+      }
+    }
+  }
+  next();
+});
+
+app.use(async (request, response, next) => {
+  const { token, cookieName } = readSessionCookie(request);
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return next();
 
   const tokenHash = hashSessionToken(token);
@@ -1038,6 +1133,7 @@ app.use(async (request, response, next) => {
 
     request.user = publicUser(session);
     request.sessionTokenHash = tokenHash;
+    request.sessionCookieName = cookieName;
     const remaining = Number(session.expires_at) - Date.now();
     const isPairedDeviceRequest = request.path === "/api/devices/current" ||
       /^\/api\/devices\/[a-f0-9]{64}\/poll$/.test(request.path);
@@ -1049,12 +1145,12 @@ app.use(async (request, response, next) => {
       const maxAge = DEVICE_SESSION_MAX_AGE;
       const expiresAt = Date.now() + maxAge;
       await db.run("UPDATE sessions SET expires_at = ? WHERE token_hash = ?", [expiresAt, tokenHash]);
-      response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+      response.cookie(cookieName, token, { ...cookieOptions(), maxAge });
     } else if (session.role === "admin" && remaining < ADMIN_SESSION_MAX_AGE - 30 * 24 * 60 * 60 * 1000) {
       const maxAge = sessionMaxAge(session);
       const expiresAt = Date.now() + maxAge;
       await db.run("UPDATE sessions SET expires_at = ? WHERE token_hash = ?", [expiresAt, tokenHash]);
-      response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+      response.cookie(cookieName, token, { ...cookieOptions(), maxAge });
     }
     return next();
   } catch (error) {
@@ -1080,7 +1176,8 @@ function requireAdmin(request, response, next) {
 }
 
 const localVideosRouter = createLocalVideosRouter({
-  db, requireAuth, requireAdmin, logServerEvent, safeLogErrorMessage, recordAdminAudit, clearRequestBodyTimeout
+  db, requireAuth, requireAdmin, logServerEvent, safeLogErrorMessage, recordAdminAudit, clearRequestBodyTimeout,
+  mediaTicket
 });
 app.use(localVideosRouter);
 app.use(createDirectMessagesRouter({ db, requireAuth }));
@@ -2284,7 +2381,7 @@ app.post("/api/auth/refresh", requireAuth, async (request, response) => {
     "UPDATE sessions SET expires_at = ? WHERE token_hash = ?",
     [expiresAt, request.sessionTokenHash]
   );
-  response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+  response.cookie(request.sessionCookieName || SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
   response.json({ user: request.user, expiresAt });
 });
 
@@ -2749,7 +2846,7 @@ app.get("/api/devices/pairing/status/:pollToken", pairingPollRateLimit, async (r
   if (!consumed) {
     return response.status(410).json({ code: "pairing_expired", message: "A TV-kapcsolási kód már fel lett használva." });
   }
-  response.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+  response.cookie(TV_SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
   response.json({ status: "paired", user: publicUser(user), deviceId });
 });
 
@@ -3183,7 +3280,7 @@ app.post("/api/auth/register", authRateLimit, async (request, response, next) =>
       "SELECT id, email, role, display_name, email_notifications, created_at FROM users WHERE email = ?",
       [email]
     );
-    await createSession(user, response);
+    await createSession(user, response, request);
     const welcome = buildWelcomeEmail({
       displayName: userDisplayName(user),
       origin: requestOrigin(request)
@@ -3209,7 +3306,7 @@ app.post("/api/auth/login", authRateLimit, async (request, response, next) => {
     if (!user || !password || !(await verifyPassword(password, user.password_salt, user.password_hash))) {
       return response.status(401).json({ code: "invalid_credentials", message: "Hibás e-mail-cím vagy jelszó." });
     }
-    await createSession(user, response);
+    await createSession(user, response, request);
     response.json({ user: publicUser(user) });
   } catch (error) {
     next(error);
@@ -3221,7 +3318,7 @@ app.post("/api/auth/logout", async (request, response, next) => {
     if (request.sessionTokenHash) {
       await db.run("DELETE FROM sessions WHERE token_hash = ?", [request.sessionTokenHash]);
     }
-    response.clearCookie(SESSION_COOKIE, cookieOptions());
+    response.clearCookie(request.sessionCookieName || SESSION_COOKIE, cookieOptions());
     response.json({ ok: true });
   } catch (error) {
     next(error);
@@ -3310,7 +3407,7 @@ app.post("/api/auth/passkey/login", authRateLimit, async (request, response, nex
         message: "A passkeyhez tartozó fiók nem található."
       });
     }
-    await createSession(user, response);
+    await createSession(user, response, request);
     response.json({ user: publicUser(user) });
   } catch (error) {
     next(error);

@@ -20,6 +20,10 @@ test("seasonal effects are wired through public config, admin settings and user 
   assert.match(server, /siteEffects: SITE_EFFECTS/);
   assert.match(effect, /requestFullscreen/);
   assert.match(effect, /seasonalEffects/);
+  assert.match(effect, /site-effect-ambient/);
+  assert.match(effect, /window\.moviexSiteEffects = \{ preview/);
+  assert.match(html, /id="site-effects-preview"/);
+  assert.match(app, /moviexSiteEffects\.preview/);
   assert.doesNotMatch(effect, /moviex-seasonal-effect-shown/);
   assert.match(effect, /window\.addEventListener\("pageshow"/);
   assert.match(serviceWorker, /js\/site-effects\.js/);
@@ -260,7 +264,10 @@ test("server and service worker serve the new frontend helper modules", () => {
   const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
   const serviceWorker = fs.readFileSync(path.join(root, "service-worker.js"), "utf8");
   for (const helper of ["search-history.js", "list-backup.js", "library.js"]) {
-    assert.match(server, new RegExp(`\\["/js/${helper}", "js/${helper}"\\]`));
+    const serverMapping = helper === "list-backup.js"
+      ? `["/js/${helper}", "APP/ui/${helper}"]`
+      : `["/js/${helper}", "js/${helper}"]`;
+    assert.ok(server.includes(serverMapping), `${helper} should be served from its shared source`);
     assert.match(html, new RegExp(`src="\\./js/${helper}"`));
     assert.match(serviceWorker, new RegExp(`\\./js/${helper}`));
   }

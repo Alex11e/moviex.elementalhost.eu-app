@@ -1,16 +1,24 @@
 # MovieX Connect
 
-MovieX Connect is a locally bundled Tauri v2 application. Its frontend is the app in `ui/`; it does not navigate to or embed `moviex.elementalhost.eu`. Rust owns REST requests and retries transient catalog reads. The base URL can be changed in **Settings** or with `MOVIEX_API_BASE_URL` (the environment variable takes precedence).
+MovieX Connect is a locally bundled Tauri v2 application. Its frontend is the app in `ui/`; it does not navigate to or embed `moviex.elementalhost.eu`. Rust owns REST requests and retries transient catalog reads. The app reads catalog metadata through the MovieX API (which keeps the TMDB token server-side). The base URL can be changed in **Settings** or with `MOVIEX_API_BASE_URL` (the environment variable takes precedence).
 
 ## Device profiles and account
 
 - First launch detects a likely form factor and asks the user to confirm or choose **desktop**, **phone/tablet**, **smart TV**, or **streaming box**. The selection is saved and can be changed in Settings.
 - TV and streaming-box profiles use larger controls and directional-key navigation. Their pairing screen can request a short-lived code and wait for approval; a phone/desktop can sign in and enter that TV code. Direct e-mail/password login is also available on the TV.
-- The native Rust API client uses the existing auth, catalog, search, and pairing endpoints. Login honors the server's optional Cloudflare Turnstile verification.
+- The native Rust API client uses the existing auth, home/catalog/search, provider, title/season details, review, watch-progress, favorites, video-source, playback-ticket, and pairing endpoints. Login and registration honor the server's optional Cloudflare Turnstile verification.
+- The app has separate home, movie, series, added-title, and personal-library views. It supports title search, series seasons and episodes, saved-list status, watched episodes, and account-backed continue-watching progress.
+- The personal library can create and revoke a public shared-list link, copy it, and open another user's list from either its link or 32-character key. Viewing shared lists does not require signing in; the list owner can revoke access at any time.
+- Signed-in users can export the native library to the same JSON backup format used by the website and import a validated backup. Import updates existing titles and adds new ones, with per-batch progress and visible partial failures.
+- Signed-in users can search for MovieX members, open paged private conversations, send messages, and mark incoming messages as read. The unread badge polls while the app is visible and resets on account changes.
+- Movie and series results can be paged through the MovieX API. Genre, year, minimum-rating, and sorting filters work on results already loaded in the app. The **Szolgáltatók** view lists the configured watch region's providers and pages through each provider's movies and series.
+- Title details include cast, crew, official trailers, region-specific streaming availability, community reviews, and per-episode playback sources. Signed-in users can read, create, update, and delete their own reviews.
+- From a title or episode, users can play its configured YouTube source, HTTPS video file (MP4/WebM), or external player page in the app. Self-hosted videos use short-lived server playback tickets. Protected sources require sign-in; third-party sites can refuse embedding, and their own browser/player limitations still apply.
+- The account dialog supports registration, login, password-reset email requests, display-name and notification-preference updates, password changes, review history, and logout. Password-reset links are completed on the MovieX website.
 - Authenticated requests refresh the session through `POST /api/auth/refresh`. On Windows the session is stored in the OS credential vault. **Android currently holds the session only in native process memory**; restarting the app requires signing in or pairing again. Persistent Android Keystore integration remains to be done.
 - API failures remain in the app and offer retry instead of showing a browser error page.
 
-The server and Tauri UI implement screen-share room creation/joining, stream registration, and room-scoped WebSocket signaling. Room state is currently in memory on one server instance; restarting that process invalidates active rooms, and multi-instance deployment needs shared signaling state. Signaling credentials are single-use and short-lived; account session tokens are not sent over the WebSocket. Screen capture and WebRTC currently use the local WebView media APIs, not Rust-native Windows Graphics Capture/DXGI or Android MediaProjection; native capture, Android screen sending, simultaneous two-way publishing, watch-party playback synchronization, and a native media player remain unimplemented. Existing website screen sharing is not used by the Tauri app. The API contracts describe the implemented server endpoints and signaling messages:
+The server and Tauri UI implement screen-share room creation/joining, stream registration, and room-scoped WebSocket signaling. Room state is currently in memory on one server instance; restarting that process invalidates active rooms, and multi-instance deployment needs shared signaling state. Signaling credentials are single-use and short-lived; account session tokens are not sent over the WebSocket. Screen capture and WebRTC currently use the local WebView media APIs, not Rust-native Windows Graphics Capture/DXGI or Android MediaProjection; native capture, Android screen sending, and simultaneous two-way publishing remain unimplemented. The app's playback uses the WebView video element and embedded player pages rather than a Rust-native media engine; provider compatibility depends on the platform WebView and the source site's embedding policy. Existing website screen sharing is not used by the Tauri app. The API contracts describe the implemented server endpoints and signaling messages:
 
 - [REST contract](./api/openapi.yaml)
 - [WebSocket signaling contract](./api/signaling-asyncapi.yaml)
@@ -24,7 +32,7 @@ The server and Tauri UI implement screen-share room creation/joining, stream reg
 - `api/openapi.yaml`, `api/signaling-asyncapi.yaml`: REST and WebSocket contracts for the server's room/stream signaling MVP.
 - `Cargo.toml`: `tauri`, `reqwest` (Rustls + JSON), `serde`, `serde_json`, `tokio` timers, `keyring`, and the existing opener plugin.
 
-The WebRTC, Windows capture, and player dependencies are intentionally not added until their server protocol and native pipeline are implemented and validated.
+Native WebRTC and Windows capture dependencies are intentionally not added until their platform pipelines are implemented and validated.
 
 ## Build on Windows
 

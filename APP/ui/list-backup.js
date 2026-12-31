@@ -1,4 +1,6 @@
 (() => {
+  "use strict";
+
   const PAYLOAD_APP = "MovieX";
   const VERSION = 1;
   const MAX_ITEMS = 1000;
@@ -13,8 +15,7 @@
   }
 
   function cleanImage(value) {
-    if (typeof value !== "string") return "";
-    if (value.length > 2048) return "";
+    if (typeof value !== "string" || value.length > 2048) return "";
     if (/^\/[\w./-]{1,250}$/.test(value)) return value;
     try {
       const url = new URL(value);

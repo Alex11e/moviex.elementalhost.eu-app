@@ -70,7 +70,8 @@ module.exports = function createScreenShareRouter({ db, requireAuth, requireAdmi
       autoAccept: true,
       autoHideIndicator: true,
       indicatorHideSeconds: defaultIndicatorHideSeconds,
-      autoContentOnly: true
+      autoContentOnly: true,
+      autoFullscreen: true
     };
   }
   function preferenceFromRow(row) {
@@ -84,7 +85,8 @@ module.exports = function createScreenShareRouter({ db, requireAuth, requireAdmi
         : Number(row.auto_hide_indicator) !== 0,
       indicatorHideSeconds: Number.isInteger(seconds) && seconds >= minIndicatorHideSeconds &&
         seconds <= maxIndicatorHideSeconds ? seconds : defaultIndicatorHideSeconds,
-      autoContentOnly: row.auto_content_only === undefined ? true : Number(row.auto_content_only) !== 0
+      autoContentOnly: row.auto_content_only === undefined ? true : Number(row.auto_content_only) !== 0,
+      autoFullscreen: row.auto_fullscreen === undefined ? true : Number(row.auto_fullscreen) !== 0
     };
   }
   function endCall(session, status, reason) {
@@ -191,7 +193,7 @@ module.exports = function createScreenShareRouter({ db, requireAuth, requireAdmi
   });
   router.get("/api/screen-share/preference", requireAuth, async (request, response) => {
     const row = await db.get(
-      `SELECT enabled, auto_accept, auto_hide_indicator, indicator_hide_seconds, auto_content_only
+      `SELECT enabled, auto_accept, auto_hide_indicator, indicator_hide_seconds, auto_content_only, auto_fullscreen
        FROM screen_share_preferences WHERE user_id = ?`,
       [request.user.id]
     );
@@ -211,6 +213,9 @@ module.exports = function createScreenShareRouter({ db, requireAuth, requireAdmi
     if (body.autoContentOnly !== undefined && typeof body.autoContentOnly !== "boolean") {
       return response.status(400).json({ message: "Érvénytelen megtekintési beállítás." });
     }
+    if (body.autoFullscreen !== undefined && typeof body.autoFullscreen !== "boolean") {
+      return response.status(400).json({ message: "Érvénytelen teljes képernyős beállítás." });
+    }
     let hideSeconds;
     if (body.indicatorHideSeconds !== undefined) {
       hideSeconds = Number(body.indicatorHideSeconds);
@@ -224,7 +229,7 @@ module.exports = function createScreenShareRouter({ db, requireAuth, requireAdmi
     const saved = await db.transaction(async (transaction) => {
       await transaction.run(insertPreference, [request.user.id]);
       const row = await transaction.get(
-        `SELECT enabled, auto_accept, auto_hide_indicator, indicator_hide_seconds, auto_content_only
+        `SELECT enabled, auto_accept, auto_hide_indicator, indicator_hide_seconds, auto_content_only, auto_fullscreen
          FROM screen_share_preferences WHERE user_id = ?`,
         [request.user.id]
       );
@@ -238,15 +243,19 @@ module.exports = function createScreenShareRouter({ db, requireAuth, requireAdmi
         indicatorHideSeconds: hideSeconds !== undefined ? hideSeconds : current.indicatorHideSeconds,
         autoContentOnly: typeof body.autoContentOnly === "boolean"
           ? body.autoContentOnly
-          : current.autoContentOnly
+          : current.autoContentOnly,
+        autoFullscreen: typeof body.autoFullscreen === "boolean"
+          ? body.autoFullscreen
+          : current.autoFullscreen
       };
       await transaction.run(
         `UPDATE screen_share_preferences
          SET enabled = ?, auto_accept = ?, auto_hide_indicator = ?, indicator_hide_seconds = ?,
-             auto_content_only = ?
+             auto_content_only = ?, auto_fullscreen = ?
          WHERE user_id = ?`,
         [Number(next.enabled), Number(next.autoAccept), Number(next.autoHideIndicator),
-          next.indicatorHideSeconds, Number(next.autoContentOnly), request.user.id]
+          next.indicatorHideSeconds, Number(next.autoContentOnly), Number(next.autoFullscreen),
+          request.user.id]
       );
       if (!next.enabled) {
         for (const session of sessions.values()) {

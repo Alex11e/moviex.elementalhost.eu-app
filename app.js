@@ -585,7 +585,8 @@ function getPublicApiCacheTtl(path) {
 }
 
 async function requestApi(path, options = {}) {
-  const { deduplicate = true, ...fetchOptions } = options;
+  const { deduplicate = true, ...rawOptions } = options;
+  const fetchOptions = withTvClientHeaders(rawOptions);
   const method = (fetchOptions.method || "GET").toUpperCase();
   const cacheTtlMs = method === "GET" && deduplicate ? getPublicApiCacheTtl(path) : 0;
   if (cacheTtlMs && typeof window.moviexRequestJson === "function" && !fetchOptions.headers) {
@@ -629,6 +630,18 @@ async function requestApi(path, options = {}) {
   } finally {
     if (method === "GET" && deduplicate) requestApi.inflight.delete(path);
   }
+}
+
+function isTvConnectionClient() {
+  return typeof location !== "undefined" && /^\/tv\/?$/.test(location.pathname || "");
+}
+
+function withTvClientHeaders(options) {
+  if (!isTvConnectionClient()) return options;
+  return {
+    ...options,
+    headers: { "X-MovieX-Client": "tv", ...(options.headers || {}) }
+  };
 }
 
 function isProviderBrowseActive() {
@@ -6702,7 +6715,8 @@ window.addEventListener("pagehide", () => {
   fetch(`${API_BASE}/playbacks/${encodeURIComponent(playbackId)}`, {
     method: "DELETE",
     credentials: "same-origin",
-    keepalive: true
+    keepalive: true,
+    headers: isTvConnectionClient() ? { "X-MovieX-Client": "tv" } : undefined
   }).catch((error) => console.warn("Could not release the playback slot on page exit:", error.message));
 });
 document.querySelector(".watch-tabs").addEventListener("click", (event) => {
@@ -6936,6 +6950,8 @@ async function loadSiteEffectsAdmin() {
     document.querySelector("#site-effects-auto-start").checked = config.autoStart !== false;
     document.querySelector("#site-effects-sound").checked = config.sound !== false;
     document.querySelector("#site-effects-user-disable").checked = config.allowUserDisable !== false;
+    const ambientInput = document.querySelector("#site-effects-ambient");
+    if (ambientInput) ambientInput.checked = config.ambient !== false;
     document.querySelector("#site-effects-type").value = config.effect || "christmas";
     document.querySelector("#site-effects-duration").value = String(config.durationSeconds || 12);
     if (status) status.textContent = "A beállítások betöltve.";
@@ -6947,6 +6963,24 @@ async function loadSiteEffectsAdmin() {
     }
   }
 }
+
+document.querySelector("#site-effects-preview")?.addEventListener("click", () => {
+  const status = document.querySelector("#site-effects-status");
+  if (typeof window.moviexSiteEffects?.preview !== "function") {
+    if (status) status.textContent = "Az effekt előnézete most nem érhető el.";
+    return;
+  }
+  window.moviexSiteEffects.preview({
+    enabled: true,
+    autoStart: true,
+    sound: document.querySelector("#site-effects-sound").checked,
+    allowUserDisable: document.querySelector("#site-effects-user-disable").checked,
+    ambient: document.querySelector("#site-effects-ambient")?.checked !== false,
+    effect: document.querySelector("#site-effects-type").value,
+    durationSeconds: Number(document.querySelector("#site-effects-duration").value) || 12
+  });
+  if (status) status.textContent = "Előnézet elindítva, a beállítás még nincs mentve.";
+});
 
 document.querySelector("#site-effects-form")?.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -6965,6 +6999,7 @@ document.querySelector("#site-effects-form")?.addEventListener("submit", async (
         autoStart: document.querySelector("#site-effects-auto-start").checked,
         sound: document.querySelector("#site-effects-sound").checked,
         allowUserDisable: document.querySelector("#site-effects-user-disable").checked,
+        ambient: document.querySelector("#site-effects-ambient")?.checked !== false,
         effect: document.querySelector("#site-effects-type").value,
         durationSeconds: Number(document.querySelector("#site-effects-duration").value)
       })

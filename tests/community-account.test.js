@@ -36,8 +36,8 @@ async function waitForServer(url, child) {
   throw new Error("Community test server did not start.");
 }
 
-async function api(baseUrl, pathname, { method = "GET", body, cookie } = {}) {
-  const headers = {};
+async function api(baseUrl, pathname, { method = "GET", body, cookie, headers: extraHeaders = {} } = {}) {
+  const headers = { ...extraHeaders };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (cookie) headers.Cookie = cookie;
   const response = await fetch(`${baseUrl}${pathname}`, {
@@ -115,7 +115,29 @@ test("account, review, shared-list and admin management endpoints work together"
   assert.equal(pairingStatus.status, 200);
   assert.equal(pairingStatus.data.status, "paired");
   assert.equal(pairingStatus.data.user.id, userId);
-  assert.match(pairingStatus.cookie, /^moviex\.sid=/);
+  assert.match(pairingStatus.cookie, /^moviex\.tvsid=/);
+  const tvSession = await api(baseUrl, "/api/auth/me", {
+    cookie: pairingStatus.cookie,
+    headers: { "X-MovieX-Client": "tv" }
+  });
+  assert.equal(tvSession.status, 200);
+  assert.equal(tvSession.data.user.id, userId);
+  assert.equal((await api(baseUrl, "/api/auth/me", { cookie: userCookie })).status, 200);
+  const tvLogout = await api(baseUrl, "/api/auth/logout", {
+    method: "POST",
+    body: {},
+    cookie: pairingStatus.cookie,
+    headers: { "X-MovieX-Client": "tv" }
+  });
+  assert.equal(tvLogout.status, 200);
+  assert.match(tvLogout.cookie, /^moviex\.tvsid=$/);
+  assert.equal((await api(baseUrl, "/api/auth/me", { cookie: userCookie })).status, 200);
+  const endedTvSession = await api(baseUrl, "/api/auth/me", {
+    cookie: pairingStatus.cookie,
+    headers: { "X-MovieX-Client": "tv" }
+  });
+  assert.equal(endedTvSession.status, 200);
+  assert.equal(endedTvSession.data.user, null);
 
   const renamed = await api(baseUrl, "/api/auth/me", {
     method: "PATCH",

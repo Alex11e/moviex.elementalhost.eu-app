@@ -4,7 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const helper = fs.readFileSync(path.join(__dirname, "..", "js", "list-backup.js"), "utf8");
+const helper = fs.readFileSync(path.join(__dirname, "..", "APP", "ui", "list-backup.js"), "utf8");
 
 function loadBackup() {
   const context = { window: {}, URL };

@@ -162,11 +162,14 @@ module.exports = function registerMkvTranscode({ router, requireAuth, idPattern,
     try {
       const { duration } = await metadata(id);
       const count = Math.ceil(duration / SEGMENT_SECONDS);
+      const ticket = typeof request.query.ticket === "string" &&
+        /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(request.query.ticket)
+        ? `?ticket=${encodeURIComponent(request.query.ticket)}` : "";
       const lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD",
         `#EXT-X-TARGETDURATION:${SEGMENT_SECONDS}`, "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-INDEPENDENT-SEGMENTS"];
       for (let index = 0; index < count; index++) {
         if (index) lines.push("#EXT-X-DISCONTINUITY");
-        lines.push(`#EXTINF:${Math.min(SEGMENT_SECONDS, duration - index * SEGMENT_SECONDS).toFixed(3)},`, `segment/${index}`);
+        lines.push(`#EXTINF:${Math.min(SEGMENT_SECONDS, duration - index * SEGMENT_SECONDS).toFixed(3)},`, `segment/${index}${ticket}`);
       }
       lines.push("#EXT-X-ENDLIST");
       response.set("Cache-Control", "no-store").type("application/vnd.apple.mpegurl").send(`${lines.join("\n")}\n`);

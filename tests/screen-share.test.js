@@ -62,6 +62,7 @@ function createHarness(options = {}) {
     hidden: false, fullscreenElement: options.fullscreenElement || null,
     querySelector: element,
     addEventListener(name, handler) { documentHandlers[name] = handler; },
+    removeEventListener(name) { delete documentHandlers[name]; },
     exitFullscreen: options.exitFullscreen
   };
   const context = vm.createContext({
@@ -462,20 +463,72 @@ test("account settings load and save automatic screen-share preferences", async 
   assert.equal(harness.element("#account-screen-share-auto-hide").checked, true);
   assert.equal(harness.element("#account-screen-share-hide-seconds").value, "6");
   assert.equal(harness.element("#account-screen-share-auto-content").checked, true);
+  assert.equal(harness.element("#account-screen-share-auto-fullscreen").checked, true);
   assert.equal(harness.element("#account-screen-share-submit").disabled, false);
   harness.element("#account-screen-share-auto-accept").checked = false;
   harness.element("#account-screen-share-hide-seconds").value = "9";
   harness.element("#account-screen-share-auto-content").checked = false;
+  harness.element("#account-screen-share-auto-fullscreen").checked = false;
   await harness.element("#account-screen-share-form").handlers.submit({ preventDefault() {} });
   const put = harness.requests.find((request) =>
     request.route === "/screen-share/preference" && request.method === "PUT");
   assert.deepEqual(put.body, {
-    enabled: true, autoAccept: false, autoHideIndicator: true, indicatorHideSeconds: 9, autoContentOnly: false
+    enabled: true, autoAccept: false, autoHideIndicator: true, indicatorHideSeconds: 9,
+    autoContentOnly: false, autoFullscreen: false
   });
   assert.equal(harness.preference.autoAccept, false);
   assert.equal(harness.preference.indicatorHideSeconds, 9);
   assert.equal(harness.preference.autoContentOnly, false);
   assert.equal(harness.element("#account-screen-share-submit").disabled, false);
+});
+
+test("viewer keyboard shortcuts toggle mute, fullscreen and picture-in-picture", async () => {
+  let peerConnection = null;
+  class ViewerPeerConnection {
+    constructor() {
+      this.listeners = {};
+      this.iceGatheringState = "complete";
+      this.connectionState = "new";
+      peerConnection = this;
+    }
+    addEventListener(name, handler) { this.listeners[name] = handler; }
+    async setRemoteDescription(description) { this.remoteDescription = description; }
+    async createAnswer() { return { type: "answer", sdp: "v=0\r\nviewer-answer" }; }
+    async setLocalDescription(description) { this.localDescription = { sdp: description.sdp }; }
+    close() {}
+    async getStats() { return { forEach() {} }; }
+  }
+  const harness = createHarness({
+    currentUser: { id: 1, role: "admin" },
+    adminTargetId: 2,
+    pending: null,
+    RTCPeerConnection: ViewerPeerConnection,
+    adminState: { status: "accepted", offer: "v=0\r\nviewer-offer", answer: null, call: null }
+  });
+  await new Promise(setImmediate);
+  await harness.element("#screen-share-request").handlers.click();
+  for (let index = 0; index < 10; index++) await new Promise(setImmediate);
+  const remoteVideo = harness.element("#screen-share-remote");
+  let fullscreenRequests = 0;
+  let pipRequests = 0;
+  remoteVideo.requestFullscreen = async () => { fullscreenRequests++; };
+  remoteVideo.requestPictureInPicture = async () => { pipRequests++; };
+  peerConnection.listeners.track({ track: { kind: "video" }, streams: [{ getTracks: () => [] }] });
+  await new Promise(setImmediate);
+  assert.equal(fullscreenRequests, 1);
+  const keydown = harness.documentHandlers.keydown;
+  keydown({ key: "m", preventDefault() {} });
+  assert.equal(remoteVideo.muted, true);
+  keydown({ key: "M", preventDefault() {} });
+  assert.equal(remoteVideo.muted, false);
+  keydown({ key: "f", preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(fullscreenRequests, 2);
+  keydown({ key: "p", preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(pipRequests, 1);
+  keydown({ key: "m", ctrlKey: true, preventDefault() {} });
+  assert.equal(remoteVideo.muted, false);
 });
 
 test("viewer automatically shows only shared content and supports picture-in-picture", async () => {
@@ -524,6 +577,108 @@ test("viewer automatically shows only shared content and supports picture-in-pic
   assert.equal(pip.disabled, false);
   await pip.handlers.click();
   assert.equal(pipRequested, true);
+});
+
+test("viewer starts shared content in fullscreen with unmuted sound automatically", async () => {
+  let peerConnection = null;
+  class ViewerPeerConnection {
+    constructor() {
+      this.listeners = {};
+      this.iceGatheringState = "complete";
+      this.connectionState = "new";
+      peerConnection = this;
+    }
+    addEventListener(name, handler) { this.listeners[name] = handler; }
+    async setRemoteDescription(description) { this.remoteDescription = description; }
+    async createAnswer() { return { type: "answer", sdp: "v=0\r\nviewer-answer" }; }
+    async setLocalDescription(description) { this.localDescription = { sdp: description.sdp }; }
+    close() {}
+    async getStats() { return { forEach() {} }; }
+  }
+  const harness = createHarness({
+    currentUser: { id: 1, role: "admin" },
+    adminTargetId: 2,
+    pending: null,
+    preference: {
+      enabled: true, autoAccept: true, autoHideIndicator: true, indicatorHideSeconds: 4,
+      autoContentOnly: true, autoFullscreen: true
+    },
+    RTCPeerConnection: ViewerPeerConnection,
+    adminState: { status: "accepted", offer: "v=0\r\nviewer-offer", answer: null, call: null }
+  });
+  await new Promise(setImmediate);
+  await harness.element("#screen-share-request").handlers.click();
+  for (let index = 0; index < 10; index++) await new Promise(setImmediate);
+  const remoteVideo = harness.element("#screen-share-remote");
+  let fullscreenRequests = 0;
+  let playCalls = 0;
+  remoteVideo.requestFullscreen = async () => { fullscreenRequests++; };
+  remoteVideo.play = async () => { playCalls++; };
+  const stream = { getTracks: () => [] };
+  peerConnection.listeners.track({ track: { kind: "video" }, streams: [stream] });
+  await new Promise(setImmediate);
+  assert.equal(fullscreenRequests, 1);
+  assert.equal(playCalls, 1);
+  assert.equal(remoteVideo.muted, false);
+  assert.equal(remoteVideo.srcObject, stream);
+});
+
+test("viewer retries fullscreen and sound after the first user gesture when autoplay is blocked", async () => {
+  let peerConnection = null;
+  class ViewerPeerConnection {
+    constructor() {
+      this.listeners = {};
+      this.iceGatheringState = "complete";
+      this.connectionState = "new";
+      peerConnection = this;
+    }
+    addEventListener(name, handler) { this.listeners[name] = handler; }
+    async setRemoteDescription(description) { this.remoteDescription = description; }
+    async createAnswer() { return { type: "answer", sdp: "v=0\r\nviewer-answer" }; }
+    async setLocalDescription(description) { this.localDescription = { sdp: description.sdp }; }
+    close() {}
+    async getStats() { return { forEach() {} }; }
+  }
+  const harness = createHarness({
+    currentUser: { id: 1, role: "admin" },
+    adminTargetId: 2,
+    pending: null,
+    preference: {
+      enabled: true, autoAccept: true, autoHideIndicator: true, indicatorHideSeconds: 4,
+      autoContentOnly: true, autoFullscreen: true
+    },
+    RTCPeerConnection: ViewerPeerConnection,
+    adminState: { status: "accepted", offer: "v=0\r\nviewer-offer", answer: null, call: null }
+  });
+  await new Promise(setImmediate);
+  await harness.element("#screen-share-request").handlers.click();
+  for (let index = 0; index < 10; index++) await new Promise(setImmediate);
+  const remoteVideo = harness.element("#screen-share-remote");
+  let fullscreenRequests = 0;
+  let playCalls = 0;
+  let rejectPlay = true;
+  remoteVideo.requestFullscreen = async () => {
+    fullscreenRequests++;
+    if (fullscreenRequests === 1) throw new Error("not allowed");
+  };
+  remoteVideo.play = async () => {
+    playCalls++;
+    if (rejectPlay) {
+      rejectPlay = false;
+      throw new Error("not allowed");
+    }
+  };
+  const stream = { getTracks: () => [] };
+  peerConnection.listeners.track({ track: { kind: "video" }, streams: [stream] });
+  await new Promise(setImmediate);
+  assert.equal(fullscreenRequests, 1);
+  assert.equal(playCalls, 1);
+  assert.equal(harness.element("#screen-share-remote").muted, false);
+  assert.equal(typeof harness.documentHandlers.pointerdown, "function");
+  harness.documentHandlers.pointerdown();
+  await new Promise(setImmediate);
+  assert.equal(fullscreenRequests, 2);
+  assert.equal(playCalls, 2);
 });
 
 test("voice call uses microphone, signaling, mute and hangup", async () => {

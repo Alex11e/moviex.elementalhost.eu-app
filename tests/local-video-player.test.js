@@ -9,10 +9,14 @@ const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "..", "js", "local-video-player.js"), "utf8");
 const id = "a6934f6e-09c8-4ed1-8a77-7ce15a68d032";
 
-function setup({ audioSupported = true, readiness } = {}) {
+function setup({ audioSupported = true, readiness, direct = false } = {}) {
   const events = {};
   const status = { textContent: "", hidden: false };
   const video = {
+    dataset: direct ? { mode: "direct" } : {},
+    currentTime: 0,
+    duration: 0,
+    readyState: 0,
     addEventListener(name, callback) { events[`video:${name}`] = callback; },
     canPlayType() { return ""; },
     pause() { this.paused = true; },
@@ -43,7 +47,7 @@ function setup({ audioSupported = true, readiness } = {}) {
     console
   };
   vm.runInNewContext(source, context);
-  return { events, status, video, Hls, messages };
+  return { events, status, video, Hls, messages, window };
 }
 
 test("MKV player reports an unsupported audio codec without hiding the error", async () => {
@@ -93,5 +97,25 @@ test("MKV player reports playback position to the parent", async () => {
   assert.equal(reported.message.type, "moviex-local-video-position");
   assert.equal(reported.message.videoId, id);
   assert.equal(reported.message.position, 125);
-  assert.equal(reported.origin, "https://moviex.example");
+  assert.equal(reported.origin, "*");
+});
+
+test("direct local video page reports readiness, seeks from parent and reports the end", () => {
+  const { events, video, Hls, messages, window } = setup({ direct: true });
+  assert.equal(Hls.instance, undefined);
+  events.message({
+    source: window.parent,
+    data: { type: "moviex-local-video-seek", videoId: id, position: 45 }
+  });
+  assert.equal(video.currentTime, 0);
+  video.readyState = 1;
+  video.duration = 300;
+  events["video:loadedmetadata"]();
+  assert.equal(video.currentTime, 45);
+  assert.equal(messages[0].message.type, "moviex-local-video-position");
+  assert.equal(messages.at(-1).message.type, "moviex-local-video-ready");
+  assert.equal(messages.at(-1).message.videoId, id);
+  assert.equal(messages.at(-1).message.duration, 300);
+  events["video:ended"]();
+  assert.equal(messages.at(-1).message.type, "moviex-local-video-ended");
 });

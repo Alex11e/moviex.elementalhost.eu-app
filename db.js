@@ -276,7 +276,8 @@ const db = {
           auto_accept INTEGER NOT NULL DEFAULT 1 CHECK (auto_accept IN (0, 1)),
           auto_hide_indicator INTEGER NOT NULL DEFAULT 1 CHECK (auto_hide_indicator IN (0, 1)),
           indicator_hide_seconds INTEGER NOT NULL DEFAULT 4,
-          auto_content_only INTEGER NOT NULL DEFAULT 1 CHECK (auto_content_only IN (0, 1))
+          auto_content_only INTEGER NOT NULL DEFAULT 1 CHECK (auto_content_only IN (0, 1)),
+          auto_fullscreen INTEGER NOT NULL DEFAULT 1 CHECK (auto_fullscreen IN (0, 1))
         );
         CREATE TABLE IF NOT EXISTS activity_events (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -352,6 +353,9 @@ const db = {
       }
       if (!screenShareColumns.has("auto_content_only")) {
         sqlite.exec("ALTER TABLE screen_share_preferences ADD COLUMN auto_content_only INTEGER NOT NULL DEFAULT 1");
+      }
+      if (!screenShareColumns.has("auto_fullscreen")) {
+        sqlite.exec("ALTER TABLE screen_share_preferences ADD COLUMN auto_fullscreen INTEGER NOT NULL DEFAULT 1");
       }
       const pairingColumns = new Set(sqlite.pragma("table_info(device_pairings)").map((column) => column.name));
       if (!pairingColumns.has("device_id")) {
@@ -741,6 +745,7 @@ const db = {
         auto_hide_indicator TINYINT UNSIGNED NOT NULL DEFAULT 1,
         indicator_hide_seconds SMALLINT UNSIGNED NOT NULL DEFAULT 4,
         auto_content_only TINYINT UNSIGNED NOT NULL DEFAULT 1,
+        auto_fullscreen TINYINT UNSIGNED NOT NULL DEFAULT 1,
         CONSTRAINT screen_share_preferences_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
@@ -757,6 +762,9 @@ const db = {
     }
     if (!screenShareColumnNames.has("auto_content_only")) {
       await pool.query("ALTER TABLE screen_share_preferences ADD COLUMN auto_content_only TINYINT UNSIGNED NOT NULL DEFAULT 1 AFTER indicator_hide_seconds");
+    }
+    if (!screenShareColumnNames.has("auto_fullscreen")) {
+      await pool.query("ALTER TABLE screen_share_preferences ADD COLUMN auto_fullscreen TINYINT UNSIGNED NOT NULL DEFAULT 1 AFTER auto_content_only");
     }
     await pool.query(`
       CREATE TABLE IF NOT EXISTS activity_events (

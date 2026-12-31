@@ -22,6 +22,16 @@
 }
 
 .site-effect-overlay[hidden] { display: none; }
+.site-effect-ambient {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: .9;
+}
+.site-effect-ambient[hidden] { display: none; }
 .site-effect-overlay canvas,
 .site-effect-glow {
   position: absolute;
@@ -108,6 +118,16 @@
 
 .site-effects-form .setting-row {
   margin: 0;
+}
+
+.site-effects-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.screen-share-shortcuts {
+  margin-top: 8px;
 }
 
 .site-effects-field {

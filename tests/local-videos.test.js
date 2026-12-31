@@ -193,6 +193,39 @@ test("admin uploads, shares, attaches and removes persistent local videos", asyn
   assert.equal(partial.headers.get("content-type"), "video/mp4");
   assert.deepEqual(Buffer.from(await partial.arrayBuffer()), videoBytes.subarray(4, 10));
 
+  assert.equal((await api(`/api/local-videos/${id}/playback-ticket`, { method: "POST" })).status, 401);
+  const ticketResult = await api(`/api/local-videos/${id}/playback-ticket`, {
+    method: "POST", cookie: visitor.cookie
+  });
+  assert.equal(ticketResult.status, 201, JSON.stringify(ticketResult.body));
+  const { ticket, expiresAt, videoId, playerPath: ticketPlayerPath } = ticketResult.body;
+  assert.equal(videoId, id);
+  assert.ok(expiresAt > Date.now());
+  assert.match(ticket, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  assert.match(ticketPlayerPath, /\/player\?v=.+&ticket=/);
+  const ticketedPlayer = await fetch(base + ticketPlayerPath);
+  assert.equal(ticketedPlayer.status, 200);
+  const ticketedPlayerHtml = await ticketedPlayer.text();
+  assert.match(ticketedPlayerHtml, new RegExp(`/local-video/${id}\\?ticket=`));
+  assert.match(ticketedPlayerHtml, /js\/local-video-player\.js/);
+  assert.match(ticketedPlayerHtml, /data-mode="direct"/);
+  assert.match(ticketedPlayer.headers.get("content-security-policy") || "", /script-src 'self'/);
+  const ticketedRange = await fetch(`${base}/local-video/${id}?ticket=${encodeURIComponent(ticket)}`, {
+    headers: { Range: "bytes=4-9" }
+  });
+  assert.equal(ticketedRange.status, 206);
+  assert.deepEqual(Buffer.from(await ticketedRange.arrayBuffer()), videoBytes.subarray(4, 10));
+  assert.equal((await fetch(`${base}/player?v=${id}&ticket=${encodeURIComponent(`${ticket}A`)}`)).status, 401);
+  assert.equal((await fetch(
+    `${base}/player?v=00000000-0000-4000-8000-000000000000&ticket=${encodeURIComponent(ticket)}`
+  )).status, 401);
+  assert.equal((await fetch(
+    `${base}/local-video/${id}?ticket=${encodeURIComponent(`${ticket}A`)}`
+  )).status, 401);
+  assert.equal((await api(`/api/local-videos/${id}/playback-ticket?ticket=${encodeURIComponent(ticket)}`, {
+    method: "POST"
+  })).status, 401);
+
   for (const [mediaType, tmdbId, title] of [["movie", 100, "Film"], ["tv", 200, "Sorozat"]]) {
     const saved = await api("/api/admin/catalog", {
       method: "POST", cookie, json: { mediaType, tmdbId, record: { title, isCustom: true } }
