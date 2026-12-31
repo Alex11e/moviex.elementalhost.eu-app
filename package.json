@@ -25,7 +25,7 @@
     "express-rate-limit": "^8.7.6",
     "hls.js": "^1.6.0",
     "mysql2": "^3.27.0",
-    "nodemailer": "^7.0.13",
+    "nodemailer": "^10.1.4",
     "ws": "^8.23.4"
   },
   "allowScripts": {
